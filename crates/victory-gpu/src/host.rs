@@ -1583,6 +1583,12 @@ struct PreludePlan {
     )>,
     to_copy: Vec<D3D12_RESOURCE_BARRIER>,
     barriers: Vec<D3D12_RESOURCE_BARRIER>,
+    /// Aliasing barriers ahead of the first uploads into pooled textures
+    /// (`VICTORY_PRELUDE_UPLOADS=1`).
+    aliasing: Vec<D3D12_RESOURCE_BARRIER>,
+    /// Title textures uploaded on the prelude, each with whether it is the
+    /// first upload into its host copy (`crate::texture::prelude_uploads`).
+    uploads: Vec<(crate::texture::PreludeUpload, bool)>,
 }
 // SAFETY: `Arc<HostTexture>` and `Arc<Twin>` are Send+Sync; the borrowed
 // resource pointers inside `D3D12_RESOURCE_BARRIER` point to textures kept
@@ -2589,6 +2595,9 @@ struct Deferred {
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
+    /// Title textures whose upload the list's prelude records if the check at
+    /// submission finds it due (`crate::texture::prelude_uploads`).
+    prelude_uploads: Vec<crate::texture::PreludeUpload>,
     /// The bytes of `uploads` (counted in [`ALIVE`] while they are held).
     upload_bytes: u64,
     /// Host objects the list's commands name (pipelines, root signatures,
@@ -6190,7 +6199,9 @@ impl Host {
         for (run, list) in runs.iter().enumerate() {
             let taken = own.as_ref().and_then(|own| own.taken_in(list));
             list.run_deferred(&mut batch, &air, taken);
-            if let Some(plan) = list.prepare_prelude() {
+            // (None unless `VICTORY_PRELUDE_UPLOADS=1`.)
+            let uploads = list.prelude_uploads(&mut batch);
+            if let Some(plan) = list.prepare_prelude(uploads) {
                 prelude_plans.push((run, plan));
             }
         }
@@ -7317,11 +7328,15 @@ impl HostList {
     /// its real state to the one the list starts with; the textures' real
     /// states become those the list ends with. For depth textures with a
     /// colour twin it first copies the side the list uses as it finds it
-    /// from the other, if a list submitted earlier left it behind.
+    /// from the other, if a list submitted earlier left it behind. Title
+    /// textures whose upload is decided at submission (`uploads`,
+    /// `crate::texture::prelude_uploads`) are copied into their host copies
+    /// there, right before the list runs (Belobug/VIctory-Belobug-AMD
+    /// 5d6bd84).
     /// Serial state-tracking half of [`HostList::prelude`]: updates tracked
     /// texture & depth-twin states in submission order and returns the D3D12
     /// work to record, or `None` if no prelude command list is needed.
-    fn prepare_prelude(&self) -> Option<PreludePlan> {
+    fn prepare_prelude(&self, uploads: Vec<(crate::texture::PreludeUpload, bool)>) -> Option<PreludePlan> {
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
         let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
@@ -7344,14 +7359,15 @@ impl HostList {
         drop(twins);
         let mut to_copy = Vec::new();
         let mut barriers = Vec::new();
-        if syncs.is_empty() {
+        let mut aliasing = Vec::new();
+        if syncs.is_empty() && uploads.is_empty() {
             barriers.extend(states.values().filter_map(|(first, last, copy)| {
                 let real = copy.state.swap(*last, Ordering::Relaxed);
                 (real != *first)
                     .then(|| transition(&copy.texture, host_state(real), host_state(*first)))
             }));
         } else {
-            let mut copying = std::collections::HashMap::with_capacity(syncs.len() * 2);
+            let mut copying = std::collections::HashMap::with_capacity(syncs.len() * 2 + uploads.len());
             for (depth, twin, colour) in &syncs {
                 let (from, to) = if *colour {
                     (depth, &twin.colour)
@@ -7378,6 +7394,38 @@ impl HostList {
                     }
                 }
             }
+            // The uploads decided at submission (`VICTORY_PRELUDE_UPLOADS=1`):
+            // each host copy to the copy destination state, and from there to
+            // the state the list starts with (back to its real state if the
+            // list does not use it).
+            for (upload, first_upload) in &uploads {
+                let copy = &upload.copy;
+                let key = std::sync::Arc::as_ptr(copy) as usize;
+                // A texture cut from a block may lie where another did: what
+                // the card holds of that one is done with before the first
+                // upload into this one.
+                if crate::pool::on() && *first_upload {
+                    aliasing.push(D3D12_RESOURCE_BARRIER {
+                        Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
+                        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                            Aliasing: std::mem::ManuallyDrop::new(D3D12_RESOURCE_ALIASING_BARRIER {
+                                pResourceBefore: std::mem::ManuallyDrop::new(None),
+                                // SAFETY: a borrowed pointer the barrier never releases.
+                                pResourceAfter: unsafe { std::mem::transmute_copy(&copy.texture) },
+                            }),
+                        },
+                    });
+                }
+                let real = copying.get(&key).copied().unwrap_or_else(|| copy.state.load(Ordering::Relaxed));
+                if real != COPY_DEST {
+                    to_copy.push(transition(&copy.texture, host_state(real), host_state(COPY_DEST)));
+                    if !states.contains_key(&key) {
+                        barriers.push(transition(&copy.texture, host_state(COPY_DEST), host_state(real)));
+                    }
+                }
+                copying.insert(key, COPY_DEST);
+            }
             barriers.extend(states.iter().filter_map(|(key, (first, last, copy))| {
                 let real = copy.state.swap(*last, Ordering::Relaxed);
                 let real = copying.get(key).copied().unwrap_or(real);
@@ -7385,10 +7433,10 @@ impl HostList {
                     .then(|| transition(&copy.texture, host_state(real), host_state(*first)))
             }));
         }
-        if barriers.is_empty() && syncs.is_empty() {
+        if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() {
             return None;
         }
-        Some(PreludePlan { syncs, to_copy, barriers })
+        Some(PreludePlan { syncs, to_copy, barriers, aliasing, uploads })
     }
 
     /// Free-threaded D3D12 command-list recording half of [`HostList::prelude`].
@@ -7405,11 +7453,17 @@ impl HostList {
         let recorded = unsafe {
             allocator.Reset().and_then(|()| {
                 list.Reset(allocator, None)?;
+                if !plan.aliasing.is_empty() {
+                    list.ResourceBarrier(&plan.aliasing);
+                }
                 if !plan.to_copy.is_empty() {
                     list.ResourceBarrier(&plan.to_copy);
                 }
                 for (depth, twin, colour) in &plan.syncs {
                     record_twin_copy(list, &depth.texture, twin, *colour);
+                }
+                for (upload, _) in &plan.uploads {
+                    upload.record(list);
                 }
                 if !plan.barriers.is_empty() {
                     list.ResourceBarrier(&plan.barriers);
@@ -8040,6 +8094,32 @@ impl HostList {
     /// submitted, keeping it alive until the list is reset.
     pub(crate) fn defer_texture(&self, staging: std::sync::Arc<crate::texture::Staging>) {
         self.deferred().copies.push(Step::Texture(staging));
+    }
+
+    /// [`HostList::defer_texture`] of a texture whose upload the list's
+    /// prelude records if the check finds it due
+    /// (`crate::texture::prelude_uploads`; [`HostList::prelude_uploads`]).
+    pub(crate) fn defer_prelude_upload(&self, upload: crate::texture::PreludeUpload) {
+        let mut deferred = self.deferred();
+        deferred.copies.push(Step::Texture(upload.staging()));
+        deferred.prelude_uploads.push(upload);
+    }
+
+    /// At submission, after the list's steps: the textures whose upload its
+    /// prelude records, each with whether it is the first upload into its
+    /// host copy. Their staging buffers are refreshed first (those the
+    /// submission's steps left pending). Ported from
+    /// Belobug/VIctory-Belobug-AMD 5d6bd84.
+    fn prelude_uploads(&self, batch: &mut Batch) -> Vec<(crate::texture::PreludeUpload, bool)> {
+        let waiting = self.deferred().prelude_uploads.clone();
+        if waiting.is_empty() {
+            return Vec::new();
+        }
+        batch.refresh_textures();
+        waiting
+            .into_iter()
+            .filter_map(|upload| upload.finish_refresh().map(|first| (upload, first)))
+            .collect()
     }
 
     /// Runs the list's submission-time steps; refreshes go into `batch`
