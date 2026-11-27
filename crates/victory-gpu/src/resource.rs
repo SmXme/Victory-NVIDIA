@@ -1971,6 +1971,14 @@ fn room_percent() -> u64 {
     })
 }
 
+/// The line the texture queue weighs the card's use against ([`room`]), in
+/// bytes of a budget of `budget`: [`room_percent`]'s share of it. For the
+/// sweeps behind flights (`Host::sweep_every_ms`, trustno1 PR #340).
+#[cfg(windows)]
+pub(crate) fn room_line(budget: u64) -> u64 {
+    budget / 100 * room_percent()
+}
+
 /// For the card accounting line ([`card_accounting`]): the title texture
 /// made for a view of memory at `address` with the resource description
 /// `desc`, if there is one ([`texture_at`] makes it; this does not).

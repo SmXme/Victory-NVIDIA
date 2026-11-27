@@ -10507,23 +10507,18 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
 }
 
 impl Host {
-    /// The card's memory as the system accounts it to this process, in
-    /// bytes: the budget and the use of the card's own memory, then of the
-    /// PC's memory shared with the card (where the system moves what does
-    /// not fit on the card).
     /// How long between sweeps made behind flights ([`late_free_present`]).
     /// Each settles everything in the air first, and that frame took 36 to
     /// 82 ms instead of ~31 on an RTX 5070 Ti: at every 1.5 s, the 0.7
     /// frames a second over 50 ms that made the prison stutter; without
     /// sweeps, none. So while memory is not pressed they come every
     /// `VICTORY_SWEEP_EVERY_MS` (15,000 by default; 1,500 as before), and
-    /// every 1.5 s while it is: the PC's memory under the residency
-    /// thresholds ([`crate::residency::pressured`]) or the card's use (less
-    /// the texture pool's free part) at the line textures are made up to
+    /// every 1.5 s while it is: the card's use (less the texture pool's free
+    /// part) at the line textures are made up to
     /// ([`crate::resource::room_line`]): textures are held back for room
-    /// then, and the sweep is what lets idle ones go (at 97% of the budget
-    /// instead, ~150,000 slots were held back a 5 s line for a minute of the
-    /// cutscene). Looked at twice a second.
+    /// then, and the sweep is what lets idle ones go. Looked at twice a
+    /// second. (trustno1 PR #340; this tree has no PC-memory residency
+    /// check, so only the card's use counts.)
     fn sweep_every_ms(&self) -> u64 {
         const PRESSED_MS: u64 = 1500;
         static EVERY: OnceLock<u64> = OnceLock::new();
@@ -10538,13 +10533,11 @@ impl Host {
         let now = now_ms();
         if now >= LOOKED.load(Ordering::Relaxed) + 500 {
             LOOKED.store(now, Ordering::Relaxed);
-            crate::residency::refresh();
             // The card past the line textures are made up to: textures are
             // held back for room, and it is the sweep that lets idle ones go.
-            let card = self
-                .video_memory()
-                .is_none_or(|[budget, used, ..]| used.saturating_sub(crate::pool::texture_room()) >= crate::resource::room_line(budget));
-            let pressed = crate::residency::pressured() || card;
+            let pressed = self.video_memory().is_none_or(|[budget, used, ..]| {
+                used.saturating_sub(crate::pool::texture_room()) >= crate::resource::room_line(budget)
+            });
             if PRESSED.swap(pressed, Ordering::Relaxed) != pressed {
                 tracing::info!(pressed, every_ms = if pressed { PRESSED_MS } else { every }, "sweeps behind flights");
             }
@@ -10552,6 +10545,10 @@ impl Host {
         if PRESSED.load(Ordering::Relaxed) { PRESSED_MS } else { every }
     }
 
+    /// The card's memory as the system accounts it to this process, in
+    /// bytes: the budget and the use of the card's own memory, then of the
+    /// PC's memory shared with the card (where the system moves what does
+    /// not fit on the card).
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
