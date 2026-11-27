@@ -143,17 +143,46 @@ textures.
   it, though it came back once since);
 - `VICTORY_RECHECK_FRAMES` (above).
 
+## Optimizations (2026-11-28, branch `Optimizations`)
+
+Ported from trustno1-coder/VIctory-NVIDIA and fxceless/victory-fork pull requests, each
+kept or dropped by a run of the opening (bar, boat chase) on an RTX 4090:
+
+| What | Where from | Kept? |
+|---|---|---|
+| Sweeps every 15 s unless the card is past its room line | trustno1 #340 (adapted: no `residency` module here) | yes |
+| Console texture formats 189-191 | trustno1 #225 | yes |
+| One interpolation mode per signature row | trustno1 #222 | yes |
+| Wave-wide form for the cascade-shadow rasters (`VICTORY_WAVE_WIDE_AUTO`) | trustno1 #281 (hand-merged) | in the code, **off** in `ligne-eau.txt`: small black squares on Cal and Jason |
+| Wave-wide form before approximate local waves (`VICTORY_WAVE_WIDE_APPROX=1`) | trustno1 #282 | in the code, off (not tested) |
+| A moved texture keeps its old view only if its bytes match (`VICTORY_KEEP_SHOWN=checked`) | trustno1 #280 | in the code, not in the line: textures popped in, faces no better |
+| Title textures uploaded on the list's prelude, decided at submission (`VICTORY_PRELUDE_UPLOADS=1`) | trustno1 main `91df493e` (hand-ported: preludes are prepared, then recorded, here) | **yes, in the line** |
+| A prelude upload checks again that the host has not written the texture | trustno1 #33 | **yes**: every face in the bar right; it left out 64 to 127 uploads over baked skins in a run |
+| The pipeline library is not saved mid-burst or under host memory pressure | trustno1 #81 (adapted) | yes |
+| A dispatch waits for its compute pipeline, at most 8 s a frame | trustno1 #243 + #315 | yes |
+| Pipeline library loads wait only for the same name | fxceless #1442 | yes |
+| Textures the title paints unnoticed are looked at every few frames (`VICTORY_RECHECK_HOT=<frames>`) | here (`draw.rs`) | **yes, `2` in the line**: the baby's eye shadows right; changes caught 1-4 frames after instead of 12-41 |
+| NaN scrub on typed buffer stores too | trustno1 #15 | in the code, under `VICTORY_NAN_SCRUB=1` (off) |
+
+Looked at and left out: fxceless #1264 (in this tree already, in a later form), #896 (the
+logs drop no texture notice), #1031 (levels on demand are off here), #398 (no gain
+claimed, a conflict); trustno1 #294 (n/a here), #283, #83, #347, #318, #87, #295 (low
+measured need or heavy conflicts). trustno1's main is 791 commits ahead of this branch's
+base with 38 conflicting files: not merged whole.
+
+Run figures (fps / mean of the windows' 99th percentile of frame times): before 27.8 /
+62.7 ms; with all of the above 28.4 / 54.9 ms.
+
 ## Still open
 
-- **Textures that linger, smear or are blocky**: the shadows of the banknotes, some arms,
-  thighs and skin, the boat's hull (a blocky mosaic). No switch changes them. Likely lead:
-  the title writes about 230 of its own placed textures through unordered views that are
-  not mirrored here, so what shaders write there is lost (log line `placed unordered texture
-  view that is not mirrored (null: writes through it are lost)`; code in
-  `crates/victory-gpu/src/descriptor/host.rs`, marked `shortcut:`). Needs code, not
-  switches.
-- **Faces wrong on some runs only**: the prison warden's face/neck, the two women with the
-  baby; fine on other runs (probably loading).
+- **Textures that smear or are blurry**: the shadows of the banknotes, the boat, some
+  thighs. Not the ~260 `placed unordered texture view that is not mirrored` lines: every
+  one of them is a shader view (`unordered false`) of address 0, a null view the title
+  makes on purpose, and the null view made here reads zeros as the console's would.
+- **Shadows on Cal's face** that do not look right; **spots on Donnie** (white after the
+  cocaine scene). Candidate: `VICTORY_NAN_SCRUB=1` (needs `victory shaders`).
+- **Faces** were wrong on some runs only (the warden, the two women with the baby):
+  right in every run since `VICTORY_PRELUDE_UPLOADS=1`.
 - Three refused effect programs (`02384a60fda6f2d0`, `926c46bab3b86bd6`,
   `6b82bc7d22016cb5`).
 - For the record: an RTX 4090 makes host view heaps of 1,000,000 views at most, and the title
