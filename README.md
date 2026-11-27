@@ -52,7 +52,7 @@ $env:VICTORY_WAVE_WHY="1"   # optional: diagnostics in the shaders log
 
 ```powershell
 $env:CARGO_HOME="C:\cargo"; cargo build --release -p victory
-Invoke-Expression (Get-Content .\ligne-proud.txt -Raw)      # Proudnoob4's script values, as one line
+Invoke-Expression (Get-Content .\ligne-proud.txt -Raw)      # from the repo folder; Proudnoob4's script values, as one line
 $env:VICTORY_NV_FLOAT="0"; $env:VICTORY_BAKE_DELTA="0"; $env:VICTORY_SKIP_PIPELINES="none"; $env:VICTORY_SKIP_SYNC="0"   # faces
 # + the 4 water switches above, then:
 target\release\victory.exe shaders "<game folder>\shaders.rpf" 2> shaders.log
@@ -60,6 +60,18 @@ target\release\victory.exe run "<game folder>\game_scarlett_master.exe" --execut
 ```
 
 `shaders.log` must contain `WAVE64-PAIRS-ONLY translated with paired Wave64` twice.
+
+### From a fresh clone
+
+- Everything needed to build is in the repository (Rust toolchain pinned in
+  `rust-toolchain.toml`, rustup installs it; MSVC C++ build tools needed). `CARGO_HOME`
+  only matters if your user folder has accents (it breaks mimalloc's build).
+- Windows 11: nothing else. Windows 10: put the Agility SDK `D3D12\D3D12Core.dll` beside
+  `victory.exe` (or set `VICTORY_D3D12_AGILITY`).
+- Run the commands from the repository folder (`ligne-proud.txt` reads `scripts\*.txt`).
+- Nothing from the game is here: use your own game files. The shader/pipeline cache
+  (`%LOCALAPPDATA%\victory\cache-proud`) is local: the first `victory shaders` and the first
+  run (pipeline book) fill it; `victory.exe warm --used` builds the recorded pipelines ahead.
 
 ### Other local changes
 
