@@ -693,10 +693,26 @@ pub(crate) fn save_while_busy() {
     save(false);
 }
 
+/// Whether the PC is short of memory: under 5 GiB of physical memory free
+/// or under 6 GiB of commit left (the thresholds at which trustno1 main's
+/// `residency::pressured` turns on; that module is not in this tree).
+fn host_pressured() -> bool {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    const GIB: u64 = 1 << 30;
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return false;
+    }
+    m.ullAvailPhys < 5 * GIB || m.ullAvailPageFile < 6 * GIB
+}
+
 /// Writes the library and the early list if pipelines were added since the
 /// last save and `SAVE_EVERY` has passed (or `now`).
 ///
-/// Under host memory pressure ([`crate::residency::pressured`]) the interval
+/// Under host memory pressure ([`host_pressured`]) the interval
 /// is `SAVE_EVERY_PRESSURED` instead: the serialised library (over a gigabyte
 /// once warm) is written through the PC's memory, and on a 32 GB PC that ran
 /// pressured for a whole session (log of 2026-11-27, commit headroom 3.4 GB)
@@ -710,7 +726,7 @@ pub(crate) fn save(now: bool) {
     let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        let every = if crate::residency::pressured() { SAVE_EVERY_PRESSURED } else { SAVE_EVERY };
+        let every = if host_pressured() { SAVE_EVERY_PRESSURED } else { SAVE_EVERY };
         if !now && last.is_some_and(|t| t.elapsed() < every) {
             return;
         }

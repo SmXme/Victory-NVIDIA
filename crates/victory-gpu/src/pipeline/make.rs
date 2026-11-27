@@ -691,7 +691,12 @@ mod tests {
 
         assert!(!super::super::library::wanted_early(&p.key));
         assert!(ready(&p).is_none());
-        assert!(p.made.get().is_none());
+        // A pipeline without graphics state is a dispatch's: with
+        // `VICTORY_PIPELINE_COMPUTE_WAIT` on (the default, trustno1 PR #243)
+        // `ready` makes it on the spot instead of leaving it to the worker.
+        if !super::compute_waits() {
+            assert!(p.made.get().is_none());
+        }
         assert!(super::super::library::wanted_early(&p.key));
     }
 
