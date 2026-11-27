@@ -135,6 +135,57 @@ fn recheck_soon() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_RECHECK_SOON").is_none_or(|v| v != "0"))
 }
 
+/// LOCAL: `VICTORY_RECHECK_HOT=<frames>` (off when unset or 0): a texture
+/// picked by index whose memory was found changed with nothing to tell of it
+/// twice ([`painted`]) is looked at again every that many frames for the
+/// rest of the run, instead of after 4, 12, 40, ... frames again from each
+/// change. The title paints some textures all the time through another view
+/// of their pages (run opti-5: 53 such textures, one of 55,552 bytes found
+/// changed 14 times, each 12 to 41 frames late): with the spaced looks they
+/// were shown late and in jumps, as if recomputed now and then (shadows
+/// around the baby's eyes and behind Cal's glasses). A look reads 48 KiB.
+fn recheck_hot() -> Option<u64> {
+    static SET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        let frames = std::env::var("VICTORY_RECHECK_HOT").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n > 0);
+        if let Some(frames) = frames {
+            tracing::info!(frames, "textures picked by index found changed unnoticed twice are looked at again every that many frames (VICTORY_RECHECK_HOT)");
+        }
+        frames
+    })
+}
+
+/// The memory of textures picked by index found changed with nothing to tell
+/// of it, by address, with how many times ([`recheck_hot`]); at most 4,096.
+static PAINTED: std::sync::Mutex<Option<std::collections::HashMap<u64, u32>>> = std::sync::Mutex::new(None);
+
+/// Notes that the texture memory at `at` was found changed unnoticed.
+fn note_painted(at: u64) {
+    if recheck_hot().is_none() {
+        return;
+    }
+    let mut map = PAINTED.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.get_or_insert_with(std::collections::HashMap::default);
+    if let Some(n) = map.get_mut(&at) {
+        *n = n.saturating_add(1);
+        if *n == 2 {
+            static HOT: AtomicU64 = AtomicU64::new(0);
+            let hot = HOT.fetch_add(1, Ordering::Relaxed) + 1;
+            if hot <= 64 || hot.is_power_of_two() {
+                tracing::info!(address = format_args!("{at:#x}"), hot, "a texture the title paints unnoticed is looked at often from now on (VICTORY_RECHECK_HOT)");
+            }
+        }
+    } else if map.len() < 4096 {
+        map.insert(at, 1);
+    }
+}
+
+/// Whether the texture memory at `at` was found changed unnoticed at least
+/// twice: the title paints it.
+fn painted(at: u64) -> bool {
+    PAINTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|map| map.get(&at).is_some_and(|&n| n >= 2))
+}
+
 /// Frames ahead the pass before a bake takes slots from that are due only
 /// then ([`bake_exact`]): those of notices (1 and 2), and the first looks
 /// again ([`recheck_frames`]), these at the frame's first bake alone (a
@@ -2812,14 +2863,30 @@ impl State {
             if let Some((at, len, print, looks, uploaded)) = host.texture_slot_checked(index) {
                 if crate::texture::fingerprint(at, len) == print {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
-                    match recheck_frames().get(usize::from(looks) + 1) {
-                        Some(wait) => {
+                    // (`VICTORY_RECHECK_HOT`) Memory the title paints: looked
+                    // at every that many frames, for good.
+                    let hot = recheck_hot().filter(|_| painted(at));
+                    match (recheck_frames().get(usize::from(looks) + 1), hot) {
+                        (Some(&wait), Some(hot)) => host.texture_slot_recheck(
+                            index,
+                            write,
+                            frame + wait.min(hot),
+                            (at, len),
+                            print,
+                            looks + 1,
+                            uploaded,
+                        ),
+                        (None, Some(hot)) => {
+                            host.texture_slot_recheck(index, write, frame + hot, (at, len), print, looks, uploaded)
+                        }
+                        (Some(&wait), None) => {
                             host.texture_slot_recheck(index, write, frame + wait, (at, len), print, looks + 1, uploaded)
                         }
-                        None => host.texture_slot_done(index, write, None),
+                        (None, None) => host.texture_slot_done(index, write, None),
                     }
                     continue;
                 }
+                note_painted(at);
                 if recheck_soon() {
                     again_in = 1;
                 }
