@@ -137,7 +137,7 @@ fn recheck_soon() -> bool {
 
 /// Frames ahead the pass before a bake takes slots from that are due only
 /// then ([`bake_exact`]): those of notices (1 and 2), and the first looks
-/// again ([`RECHECK_FRAMES`]), these at the frame's first bake alone (a
+/// again ([`recheck_frames`]), these at the frame's first bake alone (a
 /// look reads 48 KiB, and a frame bakes up to sixteen times).
 const BAKE_AHEAD: [u64; 2] = [12, 2];
 
@@ -834,7 +834,25 @@ pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
 
 /// Frames after a whole upload of a texture picked by index at which its
 /// memory is looked at again, each counted from the look before.
-const RECHECK_FRAMES: [u64; 7] = [4, 12, 40, 120, 400, 1200, 3600];
+/// LOCAL: `VICTORY_RECHECK_FRAMES=<n>,<n>,...` sets them (a texture the title fills after
+/// its upload is shown stale until the next look: 12 to 40 frames in the boat ride's runs,
+/// skins and shadows that lag behind); unset or unreadable: these.
+const RECHECK_FRAMES_DEFAULT: [u64; 7] = [4, 12, 40, 120, 400, 1200, 3600];
+
+fn recheck_frames() -> &'static [u64] {
+    static SET: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        let set = std::env::var("VICTORY_RECHECK_FRAMES").unwrap_or_default();
+        let frames: Option<Vec<u64>> = set.split(',').map(|v| v.trim().parse().ok().filter(|&n| n > 0)).collect();
+        match frames {
+            Some(frames) if !frames.is_empty() && frames.len() < 255 => {
+                tracing::info!(?frames, "textures picked by index are looked at again at these frames (VICTORY_RECHECK_FRAMES)");
+                frames
+            }
+            _ => RECHECK_FRAMES_DEFAULT.to_vec(),
+        }
+    })
+}
 
 /// Dynamic descriptor slots asked for and not found at first, since the
 /// start: found after the flights in the air were settled (their lists'
@@ -2778,7 +2796,7 @@ impl State {
             // page alone, one whose first page is the one missing counted
             // as not there.)
             // A slot uploaded whole is looked at again a few times
-            // (`RECHECK_FRAMES`): the title writes a texture's view, and
+            // (`recheck_frames`): the title writes a texture's view, and
             // may fill the texture's memory itself only afterwards, with
             // no descriptor write and nothing from the runtime to tell of
             // it. The host copy then kept what the memory held at the
@@ -2790,11 +2808,11 @@ impl State {
             // title paints all the time through another view of their pages
             // (all their blocks are shown at other addresses too), and each
             // was shown four frames late, over and over.
-            let mut again_in = RECHECK_FRAMES[0];
+            let mut again_in = recheck_frames()[0];
             if let Some((at, len, print, looks, uploaded)) = host.texture_slot_checked(index) {
                 if crate::texture::fingerprint(at, len) == print {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
-                    match RECHECK_FRAMES.get(usize::from(looks) + 1) {
+                    match recheck_frames().get(usize::from(looks) + 1) {
                         Some(wait) => {
                             host.texture_slot_recheck(index, write, frame + wait, (at, len), print, looks + 1, uploaded)
                         }
