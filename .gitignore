@@ -77,6 +77,11 @@
 Thumbs.db
 .DS_Store
 
-# Local run logs
+# Local run logs: shader translation (shaders-*.log) and game runs (victory-*.log),
+# any other log, and crash dumps
 *.log
+shaders-*.log
+victory-*.log
+*.dmp
+# Patches exported for sharing (git format-patch)
 /water-patches/

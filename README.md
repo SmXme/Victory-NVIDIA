@@ -1,14 +1,81 @@
-# VIctory on NVIDIA (`almost30FPS`)
+# VIctory on NVIDIA: almost 30 fps + open water fixed
 
-> **New on this branch (2026-11-27): open water without dark squares.**
-> The two Wave64 water programs (`5dc3b25986622949`, `6f225b641c5b0708`) now run
-> in the exact *paired* form on 32-lane NVIDIA hosts: their whole-wave FP64 sums
-> run as the console runs them, and `v_add_f64` is lowered. Details, switches,
-> commits and how to port it: **[docs/water-paired-wave64.md](docs/water-paired-wave64.md)**.
->
-> Also here: fxceless's corner FPS box, trustno1-coder PRs #35 / #45 / #58
-> (water LDS init hoist, transmission tiles, placed views for faces).
+## Where this comes from
 
+- A fork of **[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)**.
+- Built mostly on **[Proudnoob4/VIctory-NVIDIA](https://github.com/Proudnoob4/VIctory-NVIDIA)**
+  (branch `nvidia-hybrid-v2`, `a623167`), chosen as the base because it is smoother and
+  more stable, thanks to its **precompiled shaders and pipelines** (`victory shaders`,
+  `victory warm --used`, pipeline book): ~30 fps with few stutters on an RTX 4080/4090.
+- On top of it, ported from **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**:
+  the **paired Wave64 form** (exact console Wave64 on 32-lane NVIDIA waves) and the corner
+  FPS box; and trustno1 PRs #35, #45, #58.
+
+## What this branch adds: open water without dark squares
+
+On Proudnoob4's base the open water was grey/black; with the wave-wide form it got its
+colour back but kept **dark rectangles/squares** (shores, sand, shadow reflections), and
+trustno1's build avoids them only by turning the water light off. **Here the water has its
+colour, its light and no dark squares** (RTX 4090, checked in game, 2026-11-27).
+
+In short:
+
+1. The two open-water lighting programs, **`5dc3b25986622949`** and
+   **`6f225b641c5b0708`**, are console **Wave64** compute programs. NVIDIA refuses 64-lane
+   waves, and the only form that ran them (wave-wide) approximates their cross-lane code:
+   dark squares.
+2. They now take the **paired form** (one host thread = console lanes `n` and `n+32`), which
+   is exact, selected by name with `VICTORY_WAVE_PAIRS_ONLY`.
+3. The paired form refused them because of a **whole-wave FP64 sum** (DPP8, row_mirror,
+   `v_permlanex16`, `v_readlane` 32 and 0) that the wave simulation leaves without a shape.
+   Fix: such a section, when it only moves data inside each 32-lane half, is **lowered
+   instruction by instruction, as the console runs it** (`raw_section`, `lower.rs`).
+4. That needed **`v_add_f64`** as a per-lane instruction: lowered with DXIL
+   `MakeDouble` / `fadd double` / `SplitDouble`, with a GPU test.
+
+**Full explanation, code, switches, commits and a step-by-step port to trustno1's build:
+[docs/water-paired-wave64.md](docs/water-paired-wave64.md).**
+
+### Switches for the water
+
+Set them in the **same PowerShell window** as `victory shaders` and the game (they are part
+of the shader cache key; run `victory shaders` again after changing them):
+
+```powershell
+$env:VICTORY_WAVE_WIDE_ONLY="5dc3b25986622949,6f225b641c5b0708"
+$env:VICTORY_WAVE_PAIRS_ONLY="5dc3b25986622949,6f225b641c5b0708"
+$env:VICTORY_WAVE_PAIRS_FP32="non-ieee-rne-ftz"
+$env:VICTORY_WAVE_WHY="1"   # optional: diagnostics in the shaders log
+```
+
+### How we run it
+
+```powershell
+$env:CARGO_HOME="C:\cargo"; cargo build --release -p victory
+Invoke-Expression (Get-Content .\ligne-proud.txt -Raw)      # Proudnoob4's script values, as one line
+$env:VICTORY_NV_FLOAT="0"; $env:VICTORY_BAKE_DELTA="0"; $env:VICTORY_SKIP_PIPELINES="none"; $env:VICTORY_SKIP_SYNC="0"   # faces
+# + the 4 water switches above, then:
+target\release\victory.exe shaders "<game folder>\shaders.rpf" 2> shaders.log
+target\release\victory.exe run "<game folder>\game_scarlett_master.exe" --execute 2> victory.log
+```
+
+`shaders.log` must contain `WAVE64-PAIRS-ONLY translated with paired Wave64` twice.
+
+### Other local changes
+
+- fxceless's corner FPS box (`crates/victory-gpu/src/fpsbox.rs`, `stats.rs`), a `-Log`
+  switch for `scripts/play-nvidia.ps1`, the script-free launch line `ligne-proud.txt`;
+- trustno1 PR #58: placed views (the prison warden's pink/violet striped face was gone after it, though it came back once since).
+
+### Still open
+
+Flickering/pixelated textures (streaming), clouds worse than in trustno1's build, three
+refused effect programs (`02384a60fda6f2d0`, `926c46bab3b86bd6`, `6b82bc7d22016cb5`), a
+face that is sometimes wrong for a whole run (loading).
+
+---
+
+# Proudnoob4's README (base of this branch)
 
 ## Latest verified status (2026-11-27, Pass 47–49)
 
