@@ -69,6 +69,7 @@ fn build() -> [u8; 32] {
             // LOCAL (fxceless #1216): constant buffer slots marked.
             "VICTORY_CONSTANT_MARKS",
             "VICTORY_WAVE_WIDE",
+            "VICTORY_WAVE_WIDE_APPROX",
             "VICTORY_WAVE_WIDE_AUTO",
             "VICTORY_WAVE_BALLOT_SYNC",
             "VICTORY_WAVE_DEEP_SKIPS",
