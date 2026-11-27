@@ -1,4 +1,14 @@
-# VIctory on NVIDIA (`nvidia-hybrid-v2`)
+# VIctory on NVIDIA (`almost30FPS`)
+
+> **New on this branch (2026-11-27): open water without dark squares.**
+> The two Wave64 water programs (`5dc3b25986622949`, `6f225b641c5b0708`) now run
+> in the exact *paired* form on 32-lane NVIDIA hosts: their whole-wave FP64 sums
+> run as the console runs them, and `v_add_f64` is lowered. Details, switches,
+> commits and how to port it: **[docs/water-paired-wave64.md](docs/water-paired-wave64.md)**.
+>
+> Also here: fxceless's corner FPS box, trustno1-coder PRs #35 / #45 / #58
+> (water LDS init hoist, transmission tiles, placed views for faces).
+
 
 ## Latest verified status (2026-11-27, Pass 47–49)
 
