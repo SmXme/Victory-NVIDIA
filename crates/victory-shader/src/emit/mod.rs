@@ -489,6 +489,31 @@ pub struct UserData {
 /// already translated came out changed (an extra evaluation in each), for
 /// the sake of 9 that did not translate.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    // LOCAL: the program's name as a run's log gives it (the first 16 hex digits of the
+    // container's BLAKE3 hash), for `VICTORY_WAVE_WIDE_ONLY`.
+    let name = blake3::hash(container).to_hex()[..16].to_owned();
+    let before = PROGRAM_NAME.replace(Some(name));
+    let r = translate_any(container);
+    PROGRAM_NAME.set(before);
+    r
+}
+
+thread_local! {
+    /// The name of the program [`translate`] is translating on this thread.
+    static PROGRAM_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// LOCAL: `VICTORY_WAVE_WIDE_ONLY=<hash>,<hash>`: the wave-wide form (`VICTORY_WAVE_WIDE=1`)
+/// for those programs only (the two water programs, 5dc3b25986622949 and 6f225b641c5b0708,
+/// which NVIDIA refuses at 64 lanes), without the risk the comment at `wide_option` names
+/// for every other program.
+fn wave_wide_only() -> bool {
+    let Some(list) = std::env::var_os("VICTORY_WAVE_WIDE_ONLY") else { return false };
+    let list = list.to_string_lossy().to_ascii_lowercase();
+    PROGRAM_NAME.with_borrow(|name| name.as_deref().is_some_and(|name| list.split(',').any(|h| h.trim() == name)))
+}
+
+fn translate_any(container: &[u8]) -> Result<HostShader, ShaderError> {
     match translate_plain(container) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| translate_plain(container))
@@ -616,7 +641,7 @@ pub fn emit(
                 [0x58, 0x1d, 0xab, 0x2c, 0xd8, 0xbc, 0xf2, 0x2e, 0x5c, 0x96, 0x4b, 0x98, 0xe9, 0x03, 0x48, 0xd1]
                     | [0x24, 0x31, 0xbb, 0xe7, 0xdc, 0x15, 0x4a, 0xd7, 0x59, 0xd2, 0x0b, 0xc9, 0x54, 0x82, 0x9c, 0x1c]
             );
-        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
+        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1") || wave_wide_only();
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
