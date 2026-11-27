@@ -305,12 +305,17 @@ window**; otherwise the game misses the cache or uses old translations.
 | `VICTORY_SKIP_PIPELINES` | `none` | no ray-tracing skip list |
 | `VICTORY_SKIP_SYNC` | `0` | |
 
+5.1 and 5.2 together are `ligne-eau.txt` (one line, `Invoke-Expression` it **after**
+`ligne-proud.txt`).
+
 ### 5.3 Everything else
 
 `ligne-proud.txt` (one line, `Invoke-Expression` it): Proudnoob4's script values without
 the script (cache dir `%LOCALAPPDATA%\victory\cache-proud`, relay, card steps, texture
-staging, pipelines, ambient settings, render scale 0.6667 + own upscaler, precise 30 fps
-pacing, ...).
+staging, pipelines, render scale 0.6667 + own upscaler, precise 30 fps pacing, ...), with
+the light (stand-in) and texture-streaming values changed for the clouds and cutscenes:
+see the README, *Clouds, light and texture streaming*. None of those is in the shader
+cache key.
 
 ### 5.4 Full sequence
 
@@ -318,13 +323,9 @@ pacing, ...).
 # build (CARGO_HOME without accents: the accented user folder breaks mimalloc's build)
 $env:CARGO_HOME="C:\cargo"; cargo build --release -p victory
 
-# switches, all in ONE PowerShell window
+# switches, all in ONE PowerShell window, from the repository folder, in this order
 Invoke-Expression (Get-Content .\ligne-proud.txt -Raw)
-$env:VICTORY_NV_FLOAT="0"; $env:VICTORY_BAKE_DELTA="0"; $env:VICTORY_SKIP_PIPELINES="none"; $env:VICTORY_SKIP_SYNC="0"
-$env:VICTORY_WAVE_WIDE_ONLY="5dc3b25986622949,6f225b641c5b0708"
-$env:VICTORY_WAVE_PAIRS_ONLY="5dc3b25986622949,6f225b641c5b0708"
-$env:VICTORY_WAVE_PAIRS_FP32="non-ieee-rne-ftz"
-$env:VICTORY_WAVE_WHY="1"
+Invoke-Expression (Get-Content .\ligne-eau.txt -Raw)   # = 5.2 (faces) + 5.1 (water)
 
 # translate every shader again (after a build that changes the translator, or new switch values)
 target\release\victory.exe shaders "<game folder>\shaders.rpf" 2> shaders.log
@@ -382,10 +383,14 @@ before these commits (`emit::lds::tests::atomics_are_rmw_and_require_lane_privac
 
 ## 9. Still open on this branch
 
-- some textures flicker or pixelate (streaming);
-- clouds look worse than in trustno1's build;
+- some textures linger, smear or are blocky (banknote shadows, some arms and skin, the
+  boat's hull). No switch changes them; likely lead in the README, *Still open*: unordered
+  views of placed textures that are not mirrored, whose writes are lost;
 - three effect programs still refused (`02384a60fda6f2d0`, `926c46bab3b86bd6`,
   `6b82bc7d22016cb5`, wave64; `926c46bab3b86bd6` has a barrier in a block where not all
   lanes run);
-- the prison warden's face/neck is sometimes wrong for a whole run (fine on other runs;
-  probably loading).
+- some faces (the prison warden's face/neck, the two women with the baby) are sometimes
+  wrong for a whole run (fine on other runs; probably loading).
+
+The clouds, once worse than in trustno1's build, were fixed by switches (no code): README,
+*Clouds, light and texture streaming*.

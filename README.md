@@ -1,4 +1,4 @@
-# VIctory on NVIDIA: almost 30 fps + open water fixed
+# VIctory on NVIDIA: almost 30 fps + open water fixed + clouds and light
 
 ## Where this comes from
 
@@ -50,12 +50,14 @@ $env:VICTORY_WAVE_WHY="1"   # optional: diagnostics in the shaders log
 
 ### How we run it
 
+From the repository folder, everything in **one** PowerShell window, the two lines in
+this order (`ligne-eau.txt` overrides some values of `ligne-proud.txt`):
+
 ```powershell
 $env:CARGO_HOME="C:\cargo"; cargo build --release -p victory
-Invoke-Expression (Get-Content .\ligne-proud.txt -Raw)      # from the repo folder; Proudnoob4's script values, as one line
-$env:VICTORY_NV_FLOAT="0"; $env:VICTORY_BAKE_DELTA="0"; $env:VICTORY_SKIP_PIPELINES="none"; $env:VICTORY_SKIP_SYNC="0"   # faces
-# + the 4 water switches above, then:
-target\release\victory.exe shaders "<game folder>\shaders.rpf" 2> shaders.log
+Invoke-Expression (Get-Content .\ligne-proud.txt -Raw)   # Proudnoob4's script values + the light and texture values below, as one line
+Invoke-Expression (Get-Content .\ligne-eau.txt -Raw)     # faces (NV_FLOAT=0, BAKE_DELTA=0, SKIP_PIPELINES=none, SKIP_SYNC=0) + the 4 water switches above
+target\release\victory.exe shaders "<game folder>\shaders.rpf" 2> shaders.log   # after a build or a change of shader switches
 target\release\victory.exe run "<game folder>\game_scarlett_master.exe" --execute 2> victory.log
 ```
 
@@ -73,17 +75,90 @@ target\release\victory.exe run "<game folder>\game_scarlett_master.exe" --execut
   (`%LOCALAPPDATA%\victory\cache-proud`) is local: the first `victory shaders` and the first
   run (pipeline book) fill it; `victory.exe warm --used` builds the recorded pipelines ahead.
 
-### Other local changes
+## Clouds, light and texture streaming (2026-11-27)
+
+Tested scene by scene on an RTX 4090: opening cutscenes, Lucia with the prison warden, the
+car, the two women with the baby, the diner, open water. All these are **runtime switches**
+(`victory-gpu` and the loader, not the shader cache key): no `victory shaders` after
+changing them. They are all in `ligne-proud.txt`.
+
+### Light: the stand-in only cleans the title's own indirect light
+
+Proudnoob4's values made the stand-in (`crates/victory-gpu/src/ambient.rs`) light the scene
+itself: `LEFTOVER=0` replaces the title's indirect light with the stand-in's estimate (flat
+cutscenes), and `MARCH=3` capped the ray-marched in-scatter (flat clouds). Now the title's
+own indirect light is kept, and only its outliers are cut (the violet probe garbage):
+
+| Variable | Proudnoob4 | Now | Effect |
+|---|---|---|---|
+| `VICTORY_AMBIENT` | `0.75` | `0.05` | share of the stand-in's estimate (also scales its floor and caps) |
+| `VICTORY_AMBIENT_LEFTOVER` | `0` | `1` | keeps the title's indirect light (`0` replaces it: flat cutscenes) |
+| `VICTORY_AMBIENT_MOST` | `2` | `120` | how many times the estimate the title's own light may keep; `60` left the car cutscene a bit dark |
+| `VICTORY_AMBIENT_MARCH` | `3` | `0` | no cap on the ray-marched in-scatter: the clouds get their volume back |
+| `VICTORY_AMBIENT_AIR` | `1.5` | `0` | no cap on the air's (froxel) in-scattering |
+| `VICTORY_AMBIENT_SHADE` | `1.1,0.6` | `0` | no added shade in creases |
+| `VICTORY_AMBIENT_REFLECT` | `0.65` | `10` | glossy reflections keep their strength |
+
+Kept as Proudnoob4 has them: `SETTLE=250,3`, `SPECULAR=0.8,0.1`, `SPECULAR_ALPHA=clamp`
+(eyes, glasses).
+
+### Texture streaming: the values of trustno1 PR #168
+
+| Variable | Before | Now |
+|---|---|---|
+| `VICTORY_TEXTURE_STAGE_MS` | `50` | `64` |
+| `VICTORY_EARLY_TEXTURES_MS` | unset | `32` |
+| `VICTORY_CARD_ROOM_FOR_TARGETS_MB` | unset | `0` |
+| `VICTORY_TEXTURE_ROOM_PERCENT` | unset | `92` |
+
+About half as many textures due per frame (the log's `the queue: ... N of them due`: 380 →
+186 on average).
+
+New switch, **not** set in the line: `VICTORY_RECHECK_FRAMES=<n>,<n>,...` (`7c927fc`,
+`draw.rs`): the frames after an upload at which a texture picked by index is looked at
+again (default `4,12,40,120,400,1200,3600`). Other schedules did not remove the lingering
+textures.
+
+### Tried and dropped
+
+- **`VICTORY_RENDER_SCALE` above 2/3** (`0.75`, `1`): the title stops on its own check
+  (`int3`, exception `0x80000003`) about 4 s after start, while it reserves its render
+  targets. `0.6667` (the title's own minimum) is the most that works.
+- **No fixed scale** (the title's dynamic resolution, never below 2/3): a little sharper,
+  but faces break (the size changes from frame to frame, and the temporal upscaler's
+  history follows it badly).
+- **`VICTORY_SAMPLERS_MADE=1`** (static samplers made here instead of loaded from the
+  pipeline library, fxceless #1459): no change.
+- **FSR instead of the title's own upscaler** (`VICTORY_OWN_UPSCALER` unset): the lingering
+  textures stay the same, so the upscaler is not their cause.
+- **trustno1 PR #72** (indirect list budget 2^27 → 2^30): not needed here, the log shows 0
+  indirect records dropped for want of budget.
+
+## Other local changes
 
 - fxceless's corner FPS box (`crates/victory-gpu/src/fpsbox.rs`, `stats.rs`), a `-Log`
-  switch for `scripts/play-nvidia.ps1`, the script-free launch line `ligne-proud.txt`;
-- trustno1 PR #58: placed views (the prison warden's pink/violet striped face was gone after it, though it came back once since).
+  switch for `scripts/play-nvidia.ps1`, the script-free launch lines `ligne-proud.txt` and
+  `ligne-eau.txt`;
+- trustno1 PR #58: placed views (the prison warden's pink/violet striped face was gone after
+  it, though it came back once since);
+- `VICTORY_RECHECK_FRAMES` (above).
 
-### Still open
+## Still open
 
-Flickering/pixelated textures (streaming), clouds worse than in trustno1's build, three
-refused effect programs (`02384a60fda6f2d0`, `926c46bab3b86bd6`, `6b82bc7d22016cb5`), a
-face that is sometimes wrong for a whole run (loading).
+- **Textures that linger, smear or are blocky**: the shadows of the banknotes, some arms,
+  thighs and skin, the boat's hull (a blocky mosaic). No switch changes them. Likely lead:
+  the title writes about 230 of its own placed textures through unordered views that are
+  not mirrored here, so what shaders write there is lost (log line `placed unordered texture
+  view that is not mirrored (null: writes through it are lost)`; code in
+  `crates/victory-gpu/src/descriptor/host.rs`, marked `shortcut:`). Needs code, not
+  switches.
+- **Faces wrong on some runs only**: the prison warden's face/neck, the two women with the
+  baby; fine on other runs (probably loading).
+- Three refused effect programs (`02384a60fda6f2d0`, `926c46bab3b86bd6`,
+  `6b82bc7d22016cb5`).
+- For the record: an RTX 4090 makes host view heaps of 1,000,000 views at most, and the title
+  asks for 1,245,184. With `VICTORY_DYNAMIC_SLOTS=524288`, 475,711 are direct and the rest are
+  made afresh per draw. The logs show no title slot read past the heap.
 
 ---
 
