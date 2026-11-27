@@ -2544,3 +2544,38 @@ fn a_format_load_read_as_halves_loads_the_integer() {
     }
     assert!(ran > 0, "no SM 6.6 device available");
 }
+
+#[test]
+fn v_add_f64_matches_ieee754() {
+    // v_add_f64 v[5:6], v[1:2], v[3:4] (VOP3 opcode 0x164), then one half into v0.
+    let half = |dword: u8| {
+        let mut words = vop3(0x164, 5, vgpr(1), vgpr(3), 0).to_vec();
+        words.push(vop1(0x001, 0, vgpr(5 + dword))); // v_mov_b32 v0, v5 / v6
+        build_valu_cs(&words)
+    };
+    let (lo, hi) = (half(0), half(1));
+    let pairs: &[(f64, f64)] = &[
+        (1.0, 2.0),
+        (-3.25, 3.25),
+        (0.1, 0.2),
+        (1e300, 1e300),
+        (f64::MIN_POSITIVE, -f64::MIN_POSITIVE / 2.0),
+        (123_456_789.125, -0.000_001),
+        (f64::INFINITY, 1.0),
+        (-0.0, -0.0),
+    ];
+    let inputs: Vec<[u32; 4]> = pairs
+        .iter()
+        .map(|&(a, b)| {
+            let (a, b) = (a.to_bits(), b.to_bits());
+            [a as u32, (a >> 32) as u32, b as u32, (b >> 32) as u32]
+        })
+        .collect();
+    for (shader, shift) in [(&lo, 0u32), (&hi, 32)] {
+        run_cases(shader, &inputs, |backend, i, _, got| {
+            let (a, b) = pairs[i];
+            let want = ((a + b).to_bits() >> shift) as u32;
+            assert_eq!(got, want, "{backend}: v_add_f64({a}, {b}) dword at bit {shift}");
+        });
+    }
+}
