@@ -39,7 +39,8 @@ param(
     [ValidateSet('2160', '1440', '1080', '720', '540', '480')][string]$Resolution,
     [string]$Adapter,
     [ValidateSet('release', 'diag')][string]$Build = 'release',
-    [hashtable]$More = @{}
+    [hashtable]$More = @{},
+    [string]$Log = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -207,7 +208,13 @@ try {
     }
     $runArgs = @('run', $Exe, '--execute')
     if (-not $SeriesX) { $runArgs += @('--console', 'series-s') }
-    & $victory @runArgs
+    if ($Log -ne '') {
+        # Local: the run's log (stderr) into a file, as with `victory.exe run ... 2> file`.
+        $ErrorActionPreference = 'Continue'
+        & $victory @runArgs 2> $Log
+    } else {
+        & $victory @runArgs
+    }
 } finally {
     Pop-Location
 }
