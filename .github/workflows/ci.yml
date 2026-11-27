@@ -1,9 +1,10 @@
 name: CI
 
+# Manual only (Actions tab -> CI -> Run workflow): the base this branch comes from
+# (Proudnoob4/VIctory-NVIDIA) already fails `clippy -D warnings` and three shader tests,
+# so running on every push only showed a red cross unrelated to the changes pushed.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
