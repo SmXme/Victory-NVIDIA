@@ -101,11 +101,19 @@ main was tried on 2026-11-28 and dropped: the water came out with patterns there
 
 ### Switches for the water
 
-All five are in `ligne-eau.txt`. They are part of the shader cache key: run
-`victory shaders` again after changing them.
+All five are in `ligne-eau.txt`. Run `victory shaders` then `warm --used` again after
+changing them. `WAVE_WIDE_AUTO` is in the shader cache key; the two lists were not until
+commit 85fc0f70 (2026-11-28), which gives each program named in them a key of its own, so
+only those programs are translated again.
+
+**Underwater** (run O24): `926c46bab3b86bd6` and `a10179ab7eda0dc3`, the underwater lighting
+programs (fxceless #1248, trustno1 #539), were refused by the card in every run, and the view
+under water was black with only flares. In the wave-wide list they run: the water is lit.
+Still open: the surface seen from below is a dark, blocky band, and the sea floor shows no
+sand (fish and plants only).
 
 ```powershell
-$env:VICTORY_WAVE_WIDE_ONLY="5dc3b25986622949,6f225b641c5b0708"
+$env:VICTORY_WAVE_WIDE_ONLY="5dc3b25986622949,6f225b641c5b0708,926c46bab3b86bd6,a10179ab7eda0dc3"
 $env:VICTORY_WAVE_PAIRS_ONLY="5dc3b25986622949,6f225b641c5b0708"
 $env:VICTORY_WAVE_PAIRS_FP32="non-ieee-rne-ftz"
 $env:VICTORY_WAVE_WIDE_AUTO="0"   # trustno1 #281 off: small black squares on Cal and Jason
