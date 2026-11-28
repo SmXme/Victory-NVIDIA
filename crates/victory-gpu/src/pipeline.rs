@@ -715,7 +715,25 @@ pub(crate) fn native_compute(desc: *const u8, iid: *const Iid, out: *mut This) -
         }
         let container = fspx_container(&[(0, &packet), (1, &hash), (6, &code), (7, &meta)]);
         let shader = shader("compute", &container);
+        // `VICTORY_NATIVE_COMPUTE_RANGE=lo-hi` (two hex digits each): only
+        // the programs whose hash starts with a byte in that range, to find
+        // by halves one that draws wrong.
+        static RANGE: OnceLock<(u8, u8)> = OnceLock::new();
+        let (lo, hi) = *RANGE.get_or_init(|| {
+            std::env::var("VICTORY_NATIVE_COMPUTE_RANGE")
+                .ok()
+                .and_then(|v| {
+                    let (lo, hi) = v.trim().split_once('-')?;
+                    Some((u8::from_str_radix(lo, 16).ok()?, u8::from_str_radix(hi, 16).ok()?))
+                })
+                .unwrap_or((0, 0xff))
+        });
+        let first = u8::from_str_radix(&shader.hash[..2], 16).ok()?;
+        if !(lo..=hi).contains(&first) {
+            return None;
+        }
         shader.translated()?;
+        tracing::info!(hash = %shader.hash, "compute pipeline made from the console's compiled program (device method 0x218)");
         Some(hand_out(vec![shader], None, iid, out))
     })();
     let n = COUNTS[usize::from(made.is_none())].fetch_add(1, Relaxed) + 1;
