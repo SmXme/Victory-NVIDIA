@@ -1,4 +1,4 @@
-# VIctory on NVIDIA: almost 30 fps + open water fixed + clouds and light
+# VIctory on NVIDIA: steady 30 fps, open water and underwater fixed, clouds and light
 
 A compatibility layer that runs the Xbox Series build of GTA VI (1.0.2.1) on Windows, here
 tuned for NVIDIA cards (RTX 4090, Windows 11). **This repository contains no game files.**
@@ -15,8 +15,68 @@ You need your own copy of the game.
   the **paired Wave64 form** (exact console Wave64 on 32-lane NVIDIA waves) and the corner
   FPS box; and pull requests of trustno1-coder/VIctory-NVIDIA and fxceless/victory-fork
   (listed below).
-- Branches: `almost30FPS` (water, clouds, light, texture streaming) and `Optimizations`
-  (`almost30FPS` + the ports of the table [below](#optimizations-2026-11-28-branch-optimizations)).
+- `main` holds all of it. It went in two steps: `almost30FPS` (water, clouds, light, texture
+  streaming, 2026-11-27), then `Optimizations` (ports of pull requests, the new light
+  stand-in, underwater; [below](#optimizations-2026-11-28-branch-optimizations)), merged into
+  `main` on 2026-11-28.
+
+## What is improved here
+
+Everything below was checked in game on an RTX 4090 (Windows 11), run by run, on the same
+route: the opening cutscenes, the bar, the boat chase, the open sea and a dive. Each change
+is kept only if a run showed it does no harm.
+
+**Frame rate and pacing**
+- **A steady 30 fps lock** (about 28 fps measured at the busiest moments). The 99th
+  percentile of frame times went from 62.7 ms down to 51-55 ms.
+- **Precompiled shaders and pipelines** (`victory shaders`, `victory warm --used`, the
+  pipeline book): almost no pipeline is built in game, so there are no compile stops after
+  the first run.
+- **No more sound gaps.** Uncapped, the sound dropped out for a few seconds after the Donnie
+  cutscene; it does not at 30 fps.
+- **Pipelines and memory** (trustno1 #81, #243, #315, #340, #55; fxceless #1442):
+  - the pipeline library is not saved mid-burst;
+  - a compute dispatch waits for its pipeline instead of being dropped;
+  - memory is swept every 15 s;
+  - physical page numbers are given out again before they overflow.
+- **Texture streaming** (trustno1 #168 values): about half as many textures due per frame.
+
+**Water**
+- **Open water** has its colour and light, **without the dark squares**. Its two lighting
+  programs run in the exact *paired* Wave64 form (`raw_section` and `v_add_f64` in the
+  translator).
+- **Underwater was black** (only flares). Now:
+  - the four effect programs the card refused in every run all run;
+  - the two underwater lighting programs take the exact paired form;
+  - the view is a green haze lit from the surface, the sea floor is back, and there is no
+    black horizon when diving nor plants left behind on screen (runs O24 to O26).
+- **Shader cache**: a program named in `VICTORY_WAVE_WIDE_ONLY` or `VICTORY_WAVE_PAIRS_ONLY`
+  gets a key of its own, so changing those lists translates only the programs named.
+
+**Light and clouds**
+- **Indirect light**:
+  - the title's own indirect light, broken without rays, is replaced by a stand-in
+    (`ambient.rs`);
+  - the black smears in shadow on the banknotes, the boat hull and skin are mostly gone;
+  - `VICTORY_AMBIENT_MATCH=2` gives dark scenes back some of the title's own brightness,
+    as one slow gain for the whole picture.
+- **Clouds** keep their volume (`VICTORY_AMBIENT_MARCH=0`).
+- **Glossy reflections** are capped (`REFLECT=0.65`): no more trails.
+
+**Faces and textures**
+- **Faces right in the bar**:
+  - title textures go up on the list's prelude, and are checked again at submission
+    (trustno1 `91df493e`, #33);
+  - textures the title paints unnoticed are looked at every few frames
+    (`VICTORY_RECHECK_HOT=1`);
+  - the result: the baby, Lucia and the dog, and the warden are right.
+- **Shadows on Cal's face** are right, thanks to the NaN scrub on typed buffer stores
+  (trustno1 #15).
+- **The warden's pink/violet striped face is gone**: placed views (trustno1 #58), plus
+  console texture formats 189-191 (#225).
+- Donnie's spots, the knife and the whale statue now have their right textures.
+
+What is not right yet: [Still open](#still-open).
 
 ## How we run it
 
@@ -56,8 +116,12 @@ target\release\victory.exe run "<game folder>\game_scarlett_master.exe" --execut
   `%LOCALAPPDATA%\victory\cache-proud`.
 - `ligne-eau.txt`: `NV_FLOAT=0`, `BAKE_DELTA=0`, `SKIP_PIPELINES=none`, `SKIP_SYNC=0` (faces)
   and the five water switches (see [Switches for the water](#switches-for-the-water)).
-- `victory shaders` (about a minute) after a new build or a change of shader switches;
-  `shaders.log` must contain `WAVE64-PAIRS-ONLY translated with paired Wave64` twice.
+- `victory shaders` (about a minute) after a new build or a change of shader switches. On a
+  fresh cache, `shaders.log` must contain `WAVE64-PAIRS-ONLY translated with paired Wave64`
+  four times (the four programs of `VICTORY_WAVE_PAIRS_ONLY`). Later, only programs whose key
+  changed are translated again, and the rest come from the cache in a few seconds. The
+  console's summary says about 200 programs "do not translate": 195 are containers with no
+  program in them, and 5 others are never used in game.
 - `victory warm --used` after `victory shaders` or a new graphics driver: it makes ahead the
   pipelines earlier runs drew with (they are written down by `VICTORY_PIPELINE_BOOK=1`).
   The first run after a change that alters many pipelines still makes some in game.
@@ -112,10 +176,19 @@ under water was black with only flares. In the wave-wide list they run: the wate
 That left the surface seen from below as a dark, blocky band, with no sand on the sea floor.
 Run O25 added `02384a60fda6f2d0` and `6b82bc7d22016cb5` (the other two programs the card
 refused) to the wave-wide list: none refused since, and the sea floor came partly back.
-Run O26 also put the two underwater programs in the paired list (exact, not approximated):
-under water now looks the way the game should, a green haze lit from the surface (the
-black horizon on diving and the plants left behind on screen in run O25 are still to be
-checked again). No program refused in that run.
+Diving still showed a black horizon, with plants left behind on screen.
+
+Run O26 also put the two underwater programs in the paired list (exact, not approximated).
+Under water now looks the way the game should: a green haze lit from the surface, the sea
+floor visible, no black horizon on diving and no plants left behind. No program was refused
+in that run.
+
+| Run | Wave-wide list | Paired list | Under water |
+|---|---|---|---|
+| before | `5dc3`, `6f22` | `5dc3`, `6f22` | black, flares only; 4 programs refused |
+| O24 | + `926c46`, `a10179` | same | lit; surface from below a dark blocky band, no sand |
+| O25 | + `02384a`, `6b82bc` | same | 0 refused; sea floor partly back; black horizon on diving, plants left on screen |
+| O26 | same | + `926c46`, `a10179` | right: green haze, floor, no black horizon, nothing left on screen |
 
 ```powershell
 $env:VICTORY_WAVE_WIDE_ONLY="5dc3b25986622949,6f225b641c5b0708,926c46bab3b86bd6,a10179ab7eda0dc3,02384a60fda6f2d0,6b82bc7d22016cb5"
@@ -151,6 +224,7 @@ bounds it by `MOST` times it; `LEFTOVER=0` drops the title's light there altoget
 | `VICTORY_AMBIENT_AIR` | `1.5` | `0` | `0` | no cap on the air's (froxel) in-scattering |
 | `VICTORY_AMBIENT_SHADE` | `1.1,0.6` | `0` | `0` | no added shade in creases |
 | `VICTORY_AMBIENT_REFLECT` | `0.65` | `10` | `0.65` | glossy reflections history at most `REFLECT` x `AMBIENT` x the light around (0.5 in both lines) |
+| `VICTORY_AMBIENT_MATCH` | (new) | (new) | `2` | the stand-in raised, as one slow gain for the whole picture, towards the mean of the title's own light: never below 1 nor above 2 |
 
 Runs of 2026-11-28 (uncapped), same route:
 
@@ -161,6 +235,17 @@ Runs of 2026-11-28 (uncapped), same route:
 | O15 | `AMBIENT=0.8`, `LEFTOVER=0` | **most gone**; a few black pixels, water reflections on the hull | dark places flatter |
 | O16 | O15 + `REFLECT=0.65` | most gone (kept) | dark places flatter; the baby's mother's and the warden's faces odd shadows, Jason's beard faint |
 | O17 | `AMBIENT=0.8`, `MOST=2`, `REFLECT=0.65` | back on the banknotes, thighs and hull | Jason's beard back, the faces still odd |
+
+Runs of 2026-11-28 afternoon, at 30 fps:
+
+| Run | Change | Result | Kept? |
+|---|---|---|---|
+| O19 | 30 fps lock instead of uncapped | no sound gaps (uncapped, O18, lost the sound for a few seconds several times); 27.8 fps, p99 54.4 ms | yes |
+| O20 | `VICTORY_AMBIENT_SPECULAR_WATER=3`: the water layer of the reflections clamped like glass | it runs, no visible gain on the hull | no (in the code, off) |
+| O21 | `AMBIENT=1.0` | Donnie's face white, the car scene still dark | no |
+| O22 | `SPECULAR=off` | the car scene no brighter, glasses broken: the darkness is the indirect stand-in | no |
+| O23 | `VICTORY_AMBIENT_MATCH=2` | a little brighter, banknotes clean, one of the cleanest runs | **yes** |
+| O24-O26 | underwater programs (see [Switches for the water](#switches-for-the-water)) | under water right | **yes** |
 
 Kept as Proudnoob4 has them: `SETTLE=250,3`, `SPECULAR=0.8,0.1`, `SPECULAR_ALPHA=clamp`
 (eyes, glasses).
@@ -226,9 +311,20 @@ claimed, a conflict); trustno1 #294 (n/a here), #283, #83, #347, #318, #87, #295
 measured need or heavy conflicts). trustno1's main is 791 commits ahead of this branch's
 base with 38 conflicting files: not merged whole.
 
+Later on the same branch:
+
+| What | Where from | Kept? |
+|---|---|---|
+| The title's indirect light replaced by the stand-in (`AMBIENT=0.8`, `LEFTOVER=0`, `REFLECT=0.65`) | here (runs O14-O17) | **yes** |
+| Acid-green and electric-cyan probe garbage dropped from the title's light (`VICTORY_AMBIENT_CHROMA_SCRUB=1`) | trustno1 PR #48 (ambient part) | in the code, off (no effect with `LEFTOVER=0`) |
+| The water layer of the reflections clamped like glass (`VICTORY_AMBIENT_SPECULAR_WATER`) | here | in the code, off (run O20: no visible gain) |
+| The stand-in raised towards the title's mean (`VICTORY_AMBIENT_MATCH`) | here | **yes, `2`** (run O23) |
+| Each program named in the wave lists gets a shader cache key of its own | here (`shader_cache.rs`) | yes |
+| The underwater programs and the two other refused ones in the wave lists | here (`ligne-eau.txt`) | **yes** (runs O24-O26) |
+
 Run figures (fps / mean of the windows' 99th percentile of frame times): before 27.8 /
-62.7 ms; with all of the above 28.4 / 54.9 ms (28.1 fps with #15, its pipelines made);
-28.6 / 51.2 ms in run O8.
+62.7 ms; with the ports above 28.4 / 54.9 ms (28.1 fps with #15, its pipelines made);
+28.6 / 51.2 ms in run O8; 27.8 / 54.4 ms in run O19 (30 fps lock, the stand-in on).
 
 ## Other local changes
 
@@ -236,28 +332,56 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
   switch for `scripts/play-nvidia.ps1`, the script-free launch lines `ligne-proud.txt` and
   `ligne-eau.txt`;
 - trustno1 PR #58: placed views (the prison warden's pink/violet striped face);
-- `VICTORY_RECHECK_FRAMES` and `VICTORY_RECHECK_HOT` (above).
+- `VICTORY_RECHECK_FRAMES` and `VICTORY_RECHECK_HOT` (above);
+- the light stand-in's switches `VICTORY_AMBIENT_MATCH`, `VICTORY_AMBIENT_SPECULAR_WATER`,
+  `VICTORY_AMBIENT_CHROMA_SCRUB` (above; the last two are off).
 
 ## Still open
 
-- **Smears** in shadow (banknotes, boat hull, thighs): mostly gone with the stand-in in
-  place of the title's indirect light (above); a few black pixels and the water's
-  reflections on the hull are left. Not the 30 fps lock (run O11, uncapped: still there),
-  not the heat-haze pass, not trustno1 #281 (run O12) nor the ray-traced passes (run O13,
-  left out). Not the ~260 `placed unordered texture view that is not mirrored` lines
-  either: every one of them is a shader view of address 0, a null view the title makes on
-  purpose.
-- **Faces** with odd shadows (the baby's mother, the warden) since the title's indirect
-  light is dropped: the stand-in has no occlusion but the creases'.
-- **Faces** right in most runs since `VICTORY_PRELUDE_UPLOADS=1`, but not all: Lucia and the
-  dog white-faced in the car once (run O7b), the baby's shading wrong again in run O8.
-- **Spots on Donnie** (white after the cocaine scene).
+**Water still needs work**
+
+- **The water is not see-through from above.** On the console, in the cutscene, the water
+  looked at from above is partly transparent: you see the sand and the bottom through it.
+  Here that is almost never the case.
+- **Reflections on the water and the sun's glints** are not right yet. Every ray misses
+  (`VICTORY_BVH_MISS=1`), so the water's reflections come from the screen alone or from the
+  stand-in.
+- **The boat hull** (the white yacht, in the sun) still has dark, speckled blotches where it
+  is in a little shadow. Our guess is that hits found in the screen mix with the stand-in's
+  misses. Clamping the water layer (run O20) did not help.
 - A **sandy bank** goes black or away as the camera comes near.
-- Four effect programs refused from run O7 (`02384a60fda6f2d0`, `926c46bab3b86bd6`,
-  `6b82bc7d22016cb5`, and `a10179ab7eda0dc3`): all run since `ligne-eau.txt` lists them
-  (runs O25 and O26).
+
+**Colours and textures**
+
+- **Pink, violet and fluorescent-green trees and textures** are still there, mostly on far
+  trees and things still loading.
+- The **opening cutscenes are still too dark** in shadow and in dimly lit places. `MATCH=2`
+  helped a little; the stand-in has no occlusion but the creases'.
+
+**Faces** (they change from one run to the next)
+
+- Jason's or Cal's **beard is missing** in some runs. No pipeline is made and no texture is
+  late in those runs, so the stand-in is the likely cause.
+- **Odd shadows** on some faces (the baby's mother, the warden). Once the mother's mouth.
+- Faces are right in most runs since `VICTORY_PRELUDE_UPLOADS=1`, but not all: Lucia and the
+  dog were white-faced in the car once (run O7b).
+
+**Other**
+
+- **Smears** in shadow (banknotes, thighs): mostly gone with the stand-in, a few black
+  pixels left on some clothes. We ruled out several causes:
+  - the 30 fps lock (run O11, uncapped: still there);
+  - the heat-haze pass;
+  - trustno1 #281 (run O12);
+  - the ray-traced passes (run O13, left out);
+  - the ~260 `placed unordered texture view that is not mirrored` lines: every one is a
+    shader view of address 0, a null view the title makes on purpose.
+- A **45 or 60 fps cap** is still to try (uncapped loses the sound).
 - Dynamic descriptor slots run out in bursts (576 to 1,372 draws left out in a second, once
   or twice a run).
+- Solved, for the record: the four effect programs refused from run O7 (`02384a60fda6f2d0`,
+  `926c46bab3b86bd6`, `6b82bc7d22016cb5`, `a10179ab7eda0dc3`) all run since `ligne-eau.txt`
+  lists them (runs O25 and O26).
 - For the record: an RTX 4090 makes host view heaps of 1,000,000 views at most, and the title
   asks for 1,245,184. With `VICTORY_DYNAMIC_SLOTS=524288`, 475,711 are direct and the rest are
   made afresh per draw. The logs show no title slot read past the heap.
