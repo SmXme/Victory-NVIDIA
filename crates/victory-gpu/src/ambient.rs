@@ -219,6 +219,19 @@ fn air() -> f32 {
     *SET.get_or_init(|| multiple(&std::env::var("VICTORY_AMBIENT_AIR").unwrap_or_default()))
 }
 
+/// LOCAL (port of trustno1-coder/VIctory-NVIDIA#48): the opt-in scrub of
+/// acid-green and electric-cyan probe garbage (`VICTORY_AMBIENT_CHROMA_SCRUB=1`,
+/// off by default). It works on the title's own light, so it does nothing with
+/// `VICTORY_AMBIENT_LEFTOVER=0` (that light is dropped there altogether).
+fn chroma_scrub() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| chroma_scrub_for(std::env::var_os("VICTORY_AMBIENT_CHROMA_SCRUB").as_deref()))
+}
+
+fn chroma_scrub_for(env: Option<&std::ffi::OsStr>) -> bool {
+    env.is_some_and(|v| v == "1")
+}
+
 /// The most the ray-marched classified in-scatter holds, as a multiple of the
 /// room's slow mean (`VICTORY_AMBIENT_MARCH=<multiple>`; unset or 0: off).
 pub(crate) fn march() -> f32 {
@@ -291,7 +304,7 @@ fn shade() -> [f32; 2] {
 }
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=13, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
+#define RS "RootConstants(num32BitConstants=14, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -301,7 +314,7 @@ cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; float reflect_cap;
-    float jump;
+    float jump; uint chroma_scrub;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
@@ -604,6 +617,15 @@ void raise(uint3 at : SV_DispatchThreadID) {
     // violet. Sky light keeps green above 0.4x blue, sunsets keep blue low.
     if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
     if (was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
+    // LOCAL (port of trustno1-coder/VIctory-NVIDIA#48, Vladimir, a6f6279b):
+    // `VICTORY_AMBIENT_CHROMA_SCRUB=1` also drops acid-green (green over 2.5x red
+    // and blue) and electric-cyan (red under 0.35x green and blue) garbage the
+    // probes' memory held, on thin foliage edges. Daylight, sky, water, warm
+    // light and natural foliage bounce stay within these ratios.
+    if (chroma_scrub != 0) {
+        if (was.g > 2.5 * max(was.r, was.b) && was.g > 0.02) was = 0.0;
+        if (was.r < 0.35 * min(was.g, was.b) && max(was.g, was.b) > 0.02) was = 0.0;
+    }
     float top = max(dot(found, LUMA) * most, 1e-6);
     float has = dot(was, LUMA);
     was *= min(1.0, top / max(has, 1e-6));
@@ -845,7 +867,7 @@ pub(crate) fn clear_march(list: &HostList, image: This) -> bool {
     list.keep(&pass.cells);
     list.keep(&pass.points);
     let slot = pass.next.fetch_add(1, AtomicOrdering::Relaxed) % MARCH_VIEWS;
-    let mut words = [0u32; 13];
+    let mut words = [0u32; 14];
     words[10] = march().to_bits();
     let l = &list.list;
     uav_barrier(l);
@@ -860,7 +882,7 @@ pub(crate) fn clear_march(list: &HostList, image: This) -> bool {
         host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&view), cpu);
         l.SetDescriptorHeaps(&[Some(views.clone())]);
         l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 13, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, 14, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(2, gpu);
         l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
@@ -918,7 +940,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     list.keep(&pass.points);
     let [strength, radius] = shade();
     let floats = [level, constant, strength, radius, 0.1, 0.45];
-    let mut words = [0u32; 13];
+    let mut words = [0u32; 14];
     for (to, v) in words.iter_mut().zip(floats) {
         *to = v.to_bits();
     }
@@ -935,6 +957,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[9] = most().to_bits();
     words[10] = air().to_bits();
     words[11] = reflect().to_bits();
+    words[13] = u32::from(chroma_scrub());
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -942,7 +965,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     unsafe {
         uav_barrier(l);
         l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 13, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, 14, words.as_ptr().cast(), 0);
         if let Some(depth) = views.depth {
             l.SetComputeRootDescriptorTable(1, depth);
         }
@@ -1030,5 +1053,17 @@ mod tests {
         };
         make(&host.device, |bytes| host.uav_buffer(bytes)).expect("the passes");
         crate::host::compile(&format!("#define MARCH\n{SOURCE}"), s!("clear_march"), s!("cs_5_1")).expect("march clamp");
+    }
+
+    /// The chroma scrub is on only for `VICTORY_AMBIENT_CHROMA_SCRUB=1` (trustno1 #48).
+    #[test]
+    fn chroma_scrub_is_opt_in() {
+        use std::ffi::OsStr;
+        let s = OsStr::new;
+        assert!(!chroma_scrub_for(None));
+        assert!(!chroma_scrub_for(Some(s(""))));
+        assert!(!chroma_scrub_for(Some(s("0"))));
+        assert!(!chroma_scrub_for(Some(s("off"))));
+        assert!(chroma_scrub_for(Some(s("1"))));
     }
 }
