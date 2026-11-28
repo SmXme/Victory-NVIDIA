@@ -36,6 +36,9 @@
 //! transparent/glass layer (`MISS_ALPHA`), `VICTORY_AMBIENT_SPECULAR_ALPHA`
 //! defaults to `clamp` (clamps sky brightness to the room mean without using
 //! opaque depth behind glass/water), or `1`/`full`, or `0`/`off`.
+//! `VICTORY_AMBIENT_SPECULAR_WATER=<multiple>` (off by default) also clamps
+//! the water layer (`MISS_WATER`), left alone otherwise, to that multiple of
+//! the room mean the glass layer is clamped to.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Mutex, OnceLock};
@@ -116,6 +119,7 @@ pub(crate) const MISS_DEPTH: (u8, u32) = (0, 1000);
 /// First root constant of `CS_RayMiss`: 0 opaque, 1 alpha (glass/windows/foam), 2 water.
 pub(crate) const MISS_OPAQUE: u32 = 0;
 pub(crate) const MISS_ALPHA: u32 = 1;
+pub(crate) const MISS_WATER: u32 = 2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Set {
@@ -206,6 +210,19 @@ pub(crate) fn specular_alpha() -> AlphaMode {
 /// Whether the stand-in is on: set, and the title's rays find nothing.
 pub(crate) fn on() -> bool {
     (set() != Set::Off || specular().is_some()) && !crate::pipeline::builder_runs()
+}
+
+/// How far above the room mean water may reflect
+/// (`VICTORY_AMBIENT_SPECULAR_WATER=<multiple>`; unset or 0: water untouched).
+pub(crate) fn specular_water() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| {
+        specular_water_for(specular().is_some(), &std::env::var("VICTORY_AMBIENT_SPECULAR_WATER").unwrap_or_default())
+    })
+}
+
+fn specular_water_for(specular: bool, set: &str) -> f32 {
+    if specular { multiple(set) } else { 0.0 }
 }
 
 fn multiple(set: &str) -> f32 {
@@ -760,6 +777,8 @@ pub(crate) struct Views {
     pub(crate) depth_size: [u32; 2],
     /// True when [`Role::Miss`] runs on `MISS_ALPHA` in normal-free clamp mode.
     pub(crate) alpha_clamp: bool,
+    /// True when [`Role::Miss`] runs on the water layer (`MISS_WATER`).
+    pub(crate) water: bool,
 }
 
 /// Diagnostic note for [`Role::Miss`] 10-s stats.
@@ -812,9 +831,10 @@ pub(crate) fn note_miss(note: MissNote) {
         .collect();
     let Specular { share, sky } = specular().unwrap_or(Specular { share: 0.0, sky: 0.0 });
     tracing::info!(
-        "reflections stand-in (VICTORY_AMBIENT_SPECULAR={share},{sky}, alpha={:?}) in last {:.0} s: \
+        "reflections stand-in (VICTORY_AMBIENT_SPECULAR={share},{sky}, alpha={:?}, water={}) in last {:.0} s: \
          {} frames, {} CS_RayMiss followed (surfaces: {}), {} water/skipped, {} not ready",
         specular_alpha(),
+        specular_water(),
         now.duration_since(since).as_secs_f32(),
         FRAMES.swap(0, Relaxed),
         RAN.swap(0, Relaxed),
@@ -911,6 +931,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         return false;
     }
     let (level, constant) = match (role, set(), specular()) {
+        (Role::Miss, _, Some(spec)) if views.water => (spec.share * specular_water(), spec.sky),
         (Role::Miss, _, Some(spec)) => (spec.share, spec.sky),
         (Role::Miss, _, None) => return false,
         (_, Set::Off, None) => return false,
@@ -933,7 +954,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         if *said < 6 {
             *said += 1;
-            tracing::info!(?role, size = ?views.size, level, constant, alpha_clamp = views.alpha_clamp, "a stand-in for the indirect light");
+            tracing::info!(?role, size = ?views.size, level, constant, alpha_clamp = views.alpha_clamp, water = views.water, "a stand-in for the indirect light");
         }
     }
     list.keep(&pass.cells);
@@ -1065,5 +1086,14 @@ mod tests {
         assert!(!chroma_scrub_for(Some(s("0"))));
         assert!(!chroma_scrub_for(Some(s("off"))));
         assert!(chroma_scrub_for(Some(s("1"))));
+    }
+
+    #[test]
+    fn water_clamp_is_opt_in_and_needs_specular() {
+        assert_eq!(specular_water_for(true, ""), 0.0);
+        assert_eq!(specular_water_for(true, "0"), 0.0);
+        assert_eq!(specular_water_for(true, "off"), 0.0);
+        assert_eq!(specular_water_for(true, "3"), 3.0);
+        assert_eq!(specular_water_for(false, "3"), 0.0);
     }
 }

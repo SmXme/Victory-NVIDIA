@@ -3373,7 +3373,7 @@ impl State {
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&mut self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, DEPTH, LIGHT, MISS_ALPHA, MISS_DEPTH, MISS_LIGHT, MISS_OPAQUE, MissNote, RADIANCE, REFLECTIONS, Role, Views};
+        use crate::ambient::{AIR, DEPTH, LIGHT, MISS_ALPHA, MISS_DEPTH, MISS_LIGHT, MISS_OPAQUE, MISS_WATER, MissNote, RADIANCE, REFLECTIONS, Role, Views};
         if role == Role::March {
             return false;
         }
@@ -3399,8 +3399,11 @@ impl State {
             _ => 0,
         };
         let alpha_mode = crate::ambient::specular_alpha();
+        let water = role == Role::Miss && layer == MISS_WATER && crate::ambient::specular_water() > 0.0;
         if role == Role::Miss
-            && !(layer == MISS_OPAQUE || (alpha_mode != crate::ambient::AlphaMode::Off && layer == MISS_ALPHA))
+            && !(layer == MISS_OPAQUE
+                || water
+                || (alpha_mode != crate::ambient::AlphaMode::Off && layer == MISS_ALPHA))
         {
             crate::ambient::note_miss(MissNote::Water);
             return false;
@@ -3491,7 +3494,9 @@ impl State {
             return false;
         };
         let usual_depth = |at: (u8, u32)| (!stencil_at(at)).then(|| entry(ResourceType::Srv, at)).flatten();
-        let mut miss_clamp_only = role == Role::Miss && layer == MISS_ALPHA && alpha_mode == crate::ambient::AlphaMode::Clamp;
+        // Water is clamped like glass: its surface is not the depth behind it.
+        let mut miss_clamp_only =
+            water || (role == Role::Miss && layer == MISS_ALPHA && alpha_mode == crate::ambient::AlphaMode::Clamp);
         let (depth, depth_size) = match role {
             Role::Resolve => {
                 let found = usual_depth(DEPTH).or_else(|| {
@@ -3578,6 +3583,7 @@ impl State {
             slices: u32::from(of.DepthOrArraySize),
             depth_size,
             alpha_clamp: miss_clamp_only,
+            water,
         });
         if role == Role::Miss {
             crate::ambient::note_miss(if ran { MissNote::Ran(layer) } else { MissNote::NotReady });
