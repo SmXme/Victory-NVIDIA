@@ -239,7 +239,7 @@ bounds it by `MOST` times it; `LEFTOVER=0` drops the title's light there altoget
 | `VICTORY_AMBIENT_MOST` | `2` | `120` | `120` (no effect with `LEFTOVER=0`) | how many times the estimate the title's own light may keep |
 | `VICTORY_AMBIENT_MARCH` | `3` | `0` | `0` | no cap on the ray-marched in-scatter: the clouds get their volume back |
 | `VICTORY_AMBIENT_AIR` | `1.5` | `0` | `0` | no cap on the air's (froxel) in-scattering |
-| `VICTORY_AMBIENT_SHADE` | `1.1,0.6` | `0` | `0` | no added shade in creases |
+| `VICTORY_AMBIENT_SHADE` | `1.1,0.6` | `0` | `1.1,0.6` | the stand-in's own occlusion: creases, chins, under glasses and caps darker (runs O31-O32: faces and characters get their relief back) |
 | `VICTORY_AMBIENT_REFLECT` | `0.65` | `10` | `0.65` | glossy reflections history at most `REFLECT` x `AMBIENT` x the light around (0.5 in both lines) |
 | `VICTORY_AMBIENT_MATCH` | (new) | (new) | `2` | the stand-in raised, as one slow gain for the whole picture, towards the mean of the title's own light: never below 1 nor above 2 |
 
@@ -265,6 +265,10 @@ Runs of 2026-11-28 afternoon, at 30 fps:
 | O24-O26 | underwater programs (see [Switches for the water](#switches-for-the-water)) | under water right | **yes** |
 | O27 | trustno1 #996 and #1183 (exe rebuilt) | the water see-through from above in the cutscene; sand banks back, except those loaded at the start; 27.8 fps | **yes** |
 | O28 | `VICTORY_UNORDERED_NOW_KB=262144` | more of the ground drawn, still black light or a black texture on parts of it; 27.5 fps, 0 refused | **yes** |
+| O29 | `MATCH=4` | dark cutscenes brighter, a bit too much at times; characters in play with no shadows at all | no |
+| O30 | `MATCH=3` | shadow faults on faces (the baby, the women, the principal; under Cal's glasses); one device removal at the start of the boat mission (programs that ran fine in O29: not reproduced since) | no |
+| O31 | `MATCH=3`, `SHADE=1.1,0.6` | bar faces right, details and shadows back in cutscenes; one man and Lucia white-faced | `SHADE` yes |
+| O32 | `MATCH=2`, `SHADE=1.1,0.6` | good, a few shadow faults left on bar faces; 28.4 fps | **yes** |
 
 Kept as Proudnoob4 has them: `SETTLE=250,3`, `SPECULAR=0.8,0.1`, `SPECULAR_ALPHA=clamp`
 (eyes, glasses).
@@ -370,14 +374,19 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
 - **The boat hull** (the white yacht, in the sun) still has dark, speckled blotches where it
   is in a little shadow. Our guess is that hits found in the screen mix with the stand-in's
   misses. Clamping the water layer (run O20) did not help.
+
 **Light, colours and textures**
 
 - **Shadows are too dark**, in the opening cutscenes and in play: in shadow and in dimly lit
-  places. `MATCH=2` helped a little, and the stand-in has no occlusion but the creases'.
-  Two leads are not tried yet:
-  - the stand-in, which replaces the title's own indirect light (`LEFTOVER=0`);
-  - `VICTORY_SKIP_WC_BACK=1`, which makes room lamps' light go missing on another tree
-    (fxceless #1235).
+  places.
+  - `MATCH=2` helped a little.
+  - Raising it lights the cutscenes but flattens the characters, and turns some faces white
+    (runs O29 to O31).
+  - `SHADE=1.1,0.6` gave the characters their relief back (run O32). It is the stand-in's
+    occlusion, at 0 since 2026-11-27.
+  - A few shadow faults are left on bar faces.
+  - `VICTORY_SKIP_WC_BACK=1` is not the cause: it never left anything on the card in run
+    O28.
 - **Pink, violet and fluorescent-green trees and textures** still show at times, mostly on
   far trees and things still loading.
 
