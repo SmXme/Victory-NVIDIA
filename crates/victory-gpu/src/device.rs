@@ -371,6 +371,12 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
     }
     #[cfg(windows)]
     dump_description(SLOT, calls, desc as usize);
+    #[cfg(windows)]
+    if SLOT == 0x218
+        && let Some(made) = pipeline::native_compute(desc, _iid, out)
+    {
+        return made;
+    }
     if calls <= 4 || calls.is_power_of_two() {
         // Sixteen 64-bit words at `at`, read through the kernel: neither
         // pointer is known to be mapped.

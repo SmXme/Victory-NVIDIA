@@ -667,6 +667,106 @@ pub(crate) extern "system" fn create_compute_x(
     create_compute(this, desc, iid, out)
 }
 
+/// Device method 0x218, with `VICTORY_NATIVE_COMPUTE=1`: a compute pipeline
+/// from the console's compiled program, `(this, description, iid, out)`.
+/// The description (12 words, as dumped in run O36 with
+/// `VICTORY_PIPELINE_DUMP`): the root signature, then (address, size) of
+/// the pipeline registers (0x1c bytes), of a hash (0x14), of the GFX10
+/// code and of the program metadata, then two addresses and a 64-bit hash
+/// not read. These are the parts of an `FSPX` program (the layout the AMD
+/// upscaler's containers carry in their `ACCC` part, `native.rs`), so they
+/// are put in such a container and the pipeline is made as for one the
+/// title passed. `None` (the method fails, as it did before) when the
+/// switch is off, the description does not read as that, or the program
+/// does not translate: the title then goes on as before.
+/// shortcut: the two addresses and the last hash are not read; the
+/// graphics method 0x1c8 (another metadata layout, with stage data) is not
+/// written.
+#[cfg(windows)]
+pub(crate) fn native_compute(desc: *const u8, iid: *const Iid, out: *mut This) -> Option<HRESULT> {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static ON: OnceLock<bool> = OnceLock::new();
+    static COUNTS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    if !*ON.get_or_init(|| std::env::var("VICTORY_NATIVE_COMPUTE").is_ok_and(|v| v.trim() == "1")) {
+        return None;
+    }
+    let made = (|| {
+        let mut head = [0u8; 96];
+        if desc.is_null() || !crate::host::read_into(desc, &mut head) {
+            return None;
+        }
+        let word = |i: usize| u64::from_le_bytes(head[i * 8..i * 8 + 8].try_into().unwrap());
+        let part = |i: usize, least: u64, most: u64| -> Option<Vec<u8>> {
+            let (at, size) = (word(i), word(i + 1));
+            if at < 0x10000 || !(least..=most).contains(&size) {
+                return None;
+            }
+            let mut bytes = vec![0u8; size as usize];
+            crate::host::read_into(at as *const u8, &mut bytes).then_some(bytes)
+        };
+        let packet = part(1, 0x1c, 0x1c)?;
+        let hash = part(3, 1, 0x100)?;
+        let code = part(5, 4, 0x10_0000)?;
+        let meta = part(7, 0x18, 0x1_0000)?;
+        if meta[..4] != 0x403u32.to_le_bytes()
+            || u32::from_le_bytes(meta[8..12].try_into().unwrap()) as usize * 4 != code.len()
+        {
+            return None;
+        }
+        let container = fspx_container(&[(0, &packet), (1, &hash), (6, &code), (7, &meta)]);
+        let shader = shader("compute", &container);
+        shader.translated()?;
+        Some(hand_out(vec![shader], None, iid, out))
+    })();
+    let n = COUNTS[usize::from(made.is_none())].fetch_add(1, Relaxed) + 1;
+    if n.is_power_of_two() {
+        tracing::info!(
+            made = COUNTS[0].load(Relaxed),
+            refused = COUNTS[1].load(Relaxed),
+            "compute pipelines from the console's compiled programs (device method 0x218, VICTORY_NATIVE_COMPUTE=1); a refused one fails as before"
+        );
+    }
+    made
+}
+
+/// A container whose `ACCC` part is an `FSPX` program of `entries` (kind,
+/// bytes); its digest is the first 16 bytes of the part's BLAKE3.
+#[cfg(windows)]
+fn fspx_container(entries: &[(u32, &[u8])]) -> Vec<u8> {
+    let table = 0x10 + 16 * entries.len();
+    let mut fspx = Vec::new();
+    fspx.extend_from_slice(b"FSPX");
+    fspx.extend_from_slice(&1u32.to_le_bytes());
+    fspx.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    fspx.extend_from_slice(&0u32.to_le_bytes());
+    let mut offset = table;
+    for (kind, bytes) in entries {
+        for v in [*kind, offset as u32, bytes.len() as u32, 0] {
+            fspx.extend_from_slice(&v.to_le_bytes());
+        }
+        offset += bytes.len().next_multiple_of(4);
+    }
+    for (_, bytes) in entries {
+        fspx.extend_from_slice(bytes);
+        fspx.resize(fspx.len().next_multiple_of(4), 0);
+    }
+    let size = fspx.len() as u32;
+    fspx[12..16].copy_from_slice(&size.to_le_bytes());
+    let total = 0x20 + 4 + 8 + fspx.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"DXBC");
+    out.extend_from_slice(&blake3::hash(&fspx).as_bytes()[..16]);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0x24u32.to_le_bytes());
+    out.extend_from_slice(b"ACCC");
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&fspx);
+    out
+}
+
 /// A pipeline described as a stream: its size and the subobjects, each a
 /// type then its data, padded to 8 bytes.
 #[repr(C)]
@@ -821,6 +921,38 @@ mod tests {
 
     use super::*;
     use crate::object::{S_OK, slot};
+
+    /// The parts device method 0x218 is given, put together, read as the
+    /// compute program they are.
+    #[cfg(windows)]
+    #[test]
+    fn fspx_container_reads_as_its_compute_program() {
+        let mut packet = [0u8; 0x1c];
+        packet[0x0c..0x12].copy_from_slice(&[8, 0, 4, 0, 1, 0]);
+        packet[0x14..0x18].copy_from_slice(&0x402c_0343u32.to_le_bytes());
+        packet[0x18..0x1c].copy_from_slice(&0xb8au32.to_le_bytes());
+        // s_endpgm
+        let code = 0xbf81_0000u32.to_le_bytes();
+        let mut meta = vec![0u8; 0x18 + 32];
+        meta[..4].copy_from_slice(&0x403u32.to_le_bytes());
+        meta[8..12].copy_from_slice(&1u32.to_le_bytes());
+        meta[0x18] = 0x43;
+        let container = fspx_container(&[(0, &packet), (1, &[7; 0x14]), (6, &code), (7, &meta)]);
+        let c = victory_shader::Container::parse(&container).unwrap();
+        let part = c.part(victory_shader::FourCC::ACCC).unwrap();
+        let p = victory_shader::native_programs(part.data).unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].stage, victory_shader::HwStage::Cs);
+        assert!(p[0].wave64);
+        assert_eq!(p[0].code, code);
+        match &p[0].io {
+            victory_shader::native::StageIo::Cs(cs) => {
+                assert_eq!(cs.threads, [8, 4, 1]);
+                assert_eq!(cs.rsrc2, 0xb8a);
+            }
+            _ => panic!("not a compute program"),
+        }
+    }
 
     fn shaders(p: This) -> Vec<(&'static str, Vec<u8>)> {
         pipeline(p)
