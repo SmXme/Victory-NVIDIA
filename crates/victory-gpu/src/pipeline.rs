@@ -732,6 +732,20 @@ pub(crate) fn native_compute(desc: *const u8, iid: *const Iid, out: *mut This) -
         if !(lo..=hi).contains(&first) {
             return None;
         }
+        // `VICTORY_NATIVE_COMPUTE_SKIP=<hash>,...`: programs left to fail as
+        // before (16 hex digits, as logged).
+        static SKIP: OnceLock<Vec<String>> = OnceLock::new();
+        let skip = SKIP.get_or_init(|| {
+            std::env::var("VICTORY_NATIVE_COMPUTE_SKIP")
+                .unwrap_or_default()
+                .split(',')
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| !h.is_empty())
+                .collect()
+        });
+        if skip.iter().any(|h| *h == shader.hash) {
+            return None;
+        }
         shader.translated()?;
         tracing::info!(hash = %shader.hash, "compute pipeline made from the console's compiled program (device method 0x218)");
         Some(hand_out(vec![shader], None, iid, out))
