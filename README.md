@@ -28,10 +28,13 @@ Series S profile; we do not use them.
   (`VICTORY_RENDER_SCALE=0.6667`, the most the title accepts, see
   [Tried and dropped](#tried-and-dropped)), then brought to the output by **the title's own
   temporal upscaler** (`VICTORY_OWN_UPSCALER=1`).
-- **No frame lock** (`VICTORY_TARGET_FPS=uncapped`, since 2026-11-28): about 37 to 50 fps
-  on an RTX 4090 against 28 at the title's own 30 fps; the title times its frames itself, so
-  the game does not run faster. Remove it from the line for the 30 fps lock
-  (`VICTORY_PRECISE_PACE=1`).
+- **30 fps lock** (`VICTORY_TARGET_FPS=30`). Uncapped (`uncapped`, runs O11-O18) gave about
+  37 to 50 fps on an RTX 4090, but the sound went missing for a few seconds after the Donnie
+  cutscene, several times (O18); at 30 it did not (O19). A cap between the two (45, 60) is
+  still to try.
+- **The stand-in raised to the title's mean** (`VICTORY_AMBIENT_MATCH=2`, run O23): one slow
+  gain for the whole image, never below 1 nor above 2, so dark scenes get some of the
+  title's light back without its smears; the bills lost their black pixels.
 - Rays: every ray misses (`VICTORY_BVH_MISS=1`: the title's ray-tracing structure builder
   cannot run on NVIDIA). `ligne-eau.txt` sets `VICTORY_SKIP_PIPELINES=none`, so no pipeline
   is left out.

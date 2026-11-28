@@ -134,7 +134,7 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
         |c: &[u8]| victory_shader::emit::with_loop_limit(own, || victory_shader::emit::translate(c)).map_err(|e| e.to_string());
     // A shader with a loop limit of its own is another translation: only
     // its key changes, so no other shader is translated again.
-    let key = match own {
+    let mut key = match own {
         Some(limit) => {
             let mut h = blake3::Hasher::new();
             h.update(&build());
@@ -144,10 +144,39 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
         }
         None => build(),
     };
+    // LOCAL: so is a shader named in `VICTORY_WAVE_WIDE_ONLY` or
+    // `VICTORY_WAVE_PAIRS_ONLY` (which take another form for it): naming
+    // one there translates it again, and no other.
+    if let Some(marks) = list_marks(&blake3::hash(container).to_hex()[..16], &|name| std::env::var(name).ok()) {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"named in a form's list");
+        h.update(&marks);
+        key = *h.finalize().as_bytes();
+    }
     match CACHE.get() {
         Some(cache) => cached(cache, &key, container, translate),
         None => translate(container),
     }
+}
+
+/// The lists of forms `name` (16 hex digits of the container's BLAKE3) is
+/// named in, with the paired form's float mode when it is in that list;
+/// `None` when in none, so the key of every other shader stays.
+fn list_marks(name: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<Vec<u8>> {
+    let named = |list: &str| {
+        var(list).is_some_and(|v| v.to_ascii_lowercase().split(',').any(|h| h.trim() == name))
+    };
+    let mut marks = Vec::new();
+    if named("VICTORY_WAVE_WIDE_ONLY") {
+        marks.extend_from_slice(b"wide;");
+    }
+    if named("VICTORY_WAVE_PAIRS_ONLY") {
+        marks.extend_from_slice(b"pairs=");
+        marks.extend_from_slice(var("VICTORY_WAVE_PAIRS_FP32").unwrap_or_default().as_bytes());
+        marks.push(b';');
+    }
+    (!marks.is_empty()).then_some(marks)
 }
 
 /// The shaders whose loops stop sooner than their stage's limit, by the
@@ -437,6 +466,21 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shader named in a form's list gets a key of its own; the others keep theirs.
+    #[test]
+    fn listed_shaders_get_their_own_key() {
+        let env = |name: &str| match name {
+            "VICTORY_WAVE_WIDE_ONLY" => Some("5dc3b25986622949, 926C46BAB3B86BD6".to_owned()),
+            "VICTORY_WAVE_PAIRS_ONLY" => Some("5dc3b25986622949".to_owned()),
+            "VICTORY_WAVE_PAIRS_FP32" => Some("non-ieee-rne-ftz".to_owned()),
+            _ => None,
+        };
+        assert_eq!(list_marks("0123456789abcdef", &env), None);
+        assert_eq!(list_marks("926c46bab3b86bd6", &env).as_deref(), Some(&b"wide;"[..]));
+        assert_eq!(list_marks("5dc3b25986622949", &env).as_deref(), Some(&b"wide;pairs=non-ieee-rne-ftz;"[..]));
+        assert_eq!(list_marks("926c46bab3b86bd6", &|_| None), None);
+    }
 
     /// Pairs of a runtime hash and a count; anything else is left out.
     #[test]
