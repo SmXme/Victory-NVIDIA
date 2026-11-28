@@ -162,7 +162,8 @@ kept or dropped by a run of the opening (bar, boat chase) on an RTX 4090:
 | A dispatch waits for its compute pipeline, at most 8 s a frame | trustno1 #243 + #315 | yes |
 | Pipeline library loads wait only for the same name | fxceless #1442 | yes |
 | Textures the title paints unnoticed are looked at every few frames (`VICTORY_RECHECK_HOT=<frames>`) | here (`draw.rs`) | **yes, `2` in the line**: the baby's eye shadows right; changes caught 1-4 frames after instead of 12-41 |
-| NaN scrub on typed buffer stores too | trustno1 #15 | in the code, under `VICTORY_NAN_SCRUB=1` (off) |
+| NaN scrub on typed buffer stores too | trustno1 #15 | **yes** (`VICTORY_NAN_SCRUB=1` is in the line already): Cal's face shadows right, same fps; about 300 pipelines change, so the first run after `victory shaders` makes them in game (a minute of stops, draws left out meanwhile) |
+| Physical page numbers freed are given out again before they pass the title's 21 bits | trustno1 #55 (by hand, `xmem.rs`) | yes (for long sessions; no change seen in a short run) |
 
 Looked at and left out: fxceless #1264 (in this tree already, in a later form), #896 (the
 logs drop no texture notice), #1031 (levels on demand are off here), #398 (no gain
@@ -171,20 +172,25 @@ measured need or heavy conflicts). trustno1's main is 791 commits ahead of this 
 base with 38 conflicting files: not merged whole.
 
 Run figures (fps / mean of the windows' 99th percentile of frame times): before 27.8 /
-62.7 ms; with all of the above 28.4 / 54.9 ms.
+62.7 ms; with all of the above 28.4 / 54.9 ms (28.1 fps with #15, its pipelines made).
 
 ## Still open
 
 - **Textures that smear or are blurry**: the shadows of the banknotes, the boat, some
-  thighs. Not the ~260 `placed unordered texture view that is not mirrored` lines: every
+  thighs, mostly near the bottom of the picture (what is closest to the camera and moves
+  fastest across the screen: the title's temporal upscaler at 2/3 scale is the first
+  suspect). Not the ~260 `placed unordered texture view that is not mirrored` lines: every
   one of them is a shader view (`unordered false`) of address 0, a null view the title
   makes on purpose, and the null view made here reads zeros as the console's would.
-- **Shadows on Cal's face** that do not look right; **spots on Donnie** (white after the
-  cocaine scene). Candidate: `VICTORY_NAN_SCRUB=1` (needs `victory shaders`).
+- **Spots on Donnie** (white after the cocaine scene); Lucia and the dog white-faced in
+  the car once (run O7b).
+- A **sandy bank** goes black or away as the camera comes near.
 - **Faces** were wrong on some runs only (the warden, the two women with the baby):
   right in every run since `VICTORY_PRELUDE_UPLOADS=1`.
-- Three refused effect programs (`02384a60fda6f2d0`, `926c46bab3b86bd6`,
-  `6b82bc7d22016cb5`).
+- Four refused effect programs (`02384a60fda6f2d0`, `926c46bab3b86bd6`,
+  `6b82bc7d22016cb5`, and `a10179ab7eda0dc3`, first reached in run O7, about 7 minutes in).
+- Dynamic descriptor slots run out in bursts (576 to 1,372 draws left out in a second, once
+  or twice a run).
 - For the record: an RTX 4090 makes host view heaps of 1,000,000 views at most, and the title
   asks for 1,245,184. With `VICTORY_DYNAMIC_SLOTS=524288`, 475,711 are direct and the rest are
   made afresh per draw. The logs show no title slot read past the heap.
