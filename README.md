@@ -50,6 +50,23 @@ is kept only if a run showed it does no harm.
   - the two underwater lighting programs take the exact paired form;
   - the view is a green haze lit from the surface, the sea floor is back, and there is no
     black horizon when diving nor plants left behind on screen (runs O24 to O26).
+- **The water is see-through from above again**: in the opening cutscene the sand and the
+  bottom show through it, as on the console (run O27). The water was never the cause. The
+  ground under it was not drawn:
+  - that terrain is drawn by indirect mesh dispatches, and the console gives only their X
+    (`(1593, 0, 0)`);
+  - we passed the zeros on, so D3D12 drew nothing;
+  - with trustno1 #996 it runs as `(X, 1, 1)`, and the seabed, the beaches and the sand
+    banks are drawn.
+- **That ground has its own texture, not one tile repeated in strips.** Its page table is
+  written and read only through views picked by index, so no list names it, and its host
+  copy was never made. Its slot read as a null view.
+  - trustno1 #1183: textures written through unordered access alone get their host copies
+    as soon as their views are written into a view heap.
+  - `VICTORY_UNORDERED_NOW_KB=262144` in `ligne-proud.txt` (run O28) lifts the PR's 1 MiB
+    limit, so the big ones are made from the start too. Without it, the ground loaded
+    first, at the starting spot, kept missing parts. This costs about 110 MB of card
+    memory and no frame rate (27.5 fps).
 - **Shader cache**: a program named in `VICTORY_WAVE_WIDE_ONLY` or `VICTORY_WAVE_PAIRS_ONLY`
   gets a key of its own, so changing those lists translates only the programs named.
 
@@ -246,6 +263,8 @@ Runs of 2026-11-28 afternoon, at 30 fps:
 | O22 | `SPECULAR=off` | the car scene no brighter, glasses broken: the darkness is the indirect stand-in | no |
 | O23 | `VICTORY_AMBIENT_MATCH=2` | a little brighter, banknotes clean, one of the cleanest runs | **yes** |
 | O24-O26 | underwater programs (see [Switches for the water](#switches-for-the-water)) | under water right | **yes** |
+| O27 | trustno1 #996 and #1183 (exe rebuilt) | the water see-through from above in the cutscene; sand banks back, except those loaded at the start; 27.8 fps | **yes** |
+| O28 | `VICTORY_UNORDERED_NOW_KB=262144` | more of the ground drawn, still black light or a black texture on parts of it; 27.5 fps, 0 refused | **yes** |
 
 Kept as Proudnoob4 has them: `SETTLE=250,3`, `SPECULAR=0.8,0.1`, `SPECULAR_ALPHA=clamp`
 (eyes, glasses).
@@ -321,6 +340,8 @@ Later on the same branch:
 | The stand-in raised towards the title's mean (`VICTORY_AMBIENT_MATCH`) | here | **yes, `2`** (run O23) |
 | Each program named in the wave lists gets a shader cache key of its own | here (`shader_cache.rs`) | yes |
 | The underwater programs and the two other refused ones in the wave lists | here (`ligne-eau.txt`) | **yes** (runs O24-O26) |
+| Indirect mesh records with only X run as `(X, 1, 1)`: the terrain under and beside the water is drawn | trustno1 #996 | **yes** (run O27) |
+| Small unordered-access textures get their host copies with their views (the terrain's page table) | trustno1 #1183 | **yes** (run O27), with `VICTORY_UNORDERED_NOW_KB=262144` in the line (run O28) |
 
 Run figures (fps / mean of the windows' 99th percentile of frame times): before 27.8 /
 62.7 ms; with the ports above 28.4 / 54.9 ms (28.1 fps with #15, its pipelines made);
@@ -340,29 +361,32 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
 
 **Water still needs work**
 
-- **The water is not see-through from above.** On the console, in the cutscene, the water
-  looked at from above is partly transparent: you see the sand and the bottom through it.
-  Here that is almost never the case.
+- **The ground under and beside the water is back, but not all lit right.** Since run O28
+  more of it is drawn, but parts of it, the sand banks at the starting spot above all,
+  still show black light or a black texture over them.
 - **Reflections on the water and the sun's glints** are not right yet. Every ray misses
   (`VICTORY_BVH_MISS=1`), so the water's reflections come from the screen alone or from the
   stand-in.
 - **The boat hull** (the white yacht, in the sun) still has dark, speckled blotches where it
   is in a little shadow. Our guess is that hits found in the screen mix with the stand-in's
   misses. Clamping the water layer (run O20) did not help.
-- A **sandy bank** goes black or away as the camera comes near.
+**Light, colours and textures**
 
-**Colours and textures**
-
-- **Pink, violet and fluorescent-green trees and textures** are still there, mostly on far
-  trees and things still loading.
-- The **opening cutscenes are still too dark** in shadow and in dimly lit places. `MATCH=2`
-  helped a little; the stand-in has no occlusion but the creases'.
+- **Shadows are too dark**, in the opening cutscenes and in play: in shadow and in dimly lit
+  places. `MATCH=2` helped a little, and the stand-in has no occlusion but the creases'.
+  Two leads are not tried yet:
+  - the stand-in, which replaces the title's own indirect light (`LEFTOVER=0`);
+  - `VICTORY_SKIP_WC_BACK=1`, which makes room lamps' light go missing on another tree
+    (fxceless #1235).
+- **Pink, violet and fluorescent-green trees and textures** still show at times, mostly on
+  far trees and things still loading.
 
 **Faces** (they change from one run to the next)
 
 - Jason's or Cal's **beard is missing** in some runs. No pipeline is made and no texture is
   late in those runs, so the stand-in is the likely cause.
-- **Odd shadows** on some faces (the baby's mother, the warden). Once the mother's mouth.
+- **Odd shadows** on some faces (the baby's mother, the warden). Once the mother's mouth;
+  once the principal's face and Jason's eyes (run O27).
 - Faces are right in most runs since `VICTORY_PRELUDE_UPLOADS=1`, but not all: Lucia and the
   dog were white-faced in the car once (run O7b).
 
