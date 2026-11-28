@@ -135,7 +135,7 @@ target\release\victory.exe run "<game folder>\game_scarlett_master.exe" --execut
   and the five water switches (see [Switches for the water](#switches-for-the-water)).
 - `victory shaders` (about a minute) after a new build or a change of shader switches. On a
   fresh cache, `shaders.log` must contain `WAVE64-PAIRS-ONLY translated with paired Wave64`
-  four times (the four programs of `VICTORY_WAVE_PAIRS_ONLY`). Later, only programs whose key
+  five times (the five programs of `VICTORY_WAVE_PAIRS_ONLY`). Later, only programs whose key
   changed are translated again, and the rest come from the cache in a few seconds. The
   console's summary says about 200 programs "do not translate": 195 are containers with no
   program in them, and 5 others are never used in game.
@@ -209,7 +209,7 @@ in that run.
 
 ```powershell
 $env:VICTORY_WAVE_WIDE_ONLY="5dc3b25986622949,6f225b641c5b0708,926c46bab3b86bd6,a10179ab7eda0dc3,02384a60fda6f2d0,6b82bc7d22016cb5"
-$env:VICTORY_WAVE_PAIRS_ONLY="5dc3b25986622949,6f225b641c5b0708,926c46bab3b86bd6,a10179ab7eda0dc3"
+$env:VICTORY_WAVE_PAIRS_ONLY="5dc3b25986622949,6f225b641c5b0708,926c46bab3b86bd6,a10179ab7eda0dc3,bfad8c6743ac5977"   # + CS_HairTileClassify (run O33)
 $env:VICTORY_WAVE_PAIRS_FP32="non-ieee-rne-ftz"
 $env:VICTORY_WAVE_WIDE_AUTO="0"   # trustno1 #281 off: small black squares on Cal and Jason
 $env:VICTORY_WAVE_WHY="1"         # diagnostics in the shaders log
@@ -269,6 +269,8 @@ Runs of 2026-11-28 afternoon, at 30 fps:
 | O30 | `MATCH=3` | shadow faults on faces (the baby, the women, the principal; under Cal's glasses); one device removal at the start of the boat mission (programs that ran fine in O29: not reproduced since) | no |
 | O31 | `MATCH=3`, `SHADE=1.1,0.6` | bar faces right, details and shadows back in cutscenes; one man and Lucia white-faced | `SHADE` yes |
 | O32 | `MATCH=2`, `SHADE=1.1,0.6` | good, a few shadow faults left on bar faces; 28.4 fps | **yes** |
+| O33 | `CS_HairTileClassify` (`bfad8c6743ac5977`) in the paired list (its cross-lane code exact, as trustno1 #1296 makes it with its folded form) | beards and hair right; but a car door, a plane, the dog's glasses and half a boat invisible for a while: 4,185 draws dropped for want of dynamic descriptor slots, in two bursts | **yes** (the hair) |
+| O34 | O33 + `VICTORY_DYNAMIC_SLOTS=655360` (was 524288) | nothing invisible, 0 draws dropped; 28.1 fps; light shadow spots back on the baby's and the principal's faces | **yes** |
 
 Kept as Proudnoob4 has them: `SETTLE=250,3`, `SPECULAR=0.8,0.1`, `SPECULAR_ALPHA=clamp`
 (eyes, glasses).
@@ -410,14 +412,18 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
   - the ~260 `placed unordered texture view that is not mirrored` lines: every one is a
     shader view of address 0, a null view the title makes on purpose.
 - A **45 or 60 fps cap** is still to try (uncapped loses the sound).
-- Dynamic descriptor slots run out in bursts (576 to 1,372 draws left out in a second, once
-  or twice a run).
 - Solved, for the record: the four effect programs refused from run O7 (`02384a60fda6f2d0`,
   `926c46bab3b86bd6`, `6b82bc7d22016cb5`, `a10179ab7eda0dc3`) all run since `ligne-eau.txt`
   lists them (runs O25 and O26).
 - For the record: an RTX 4090 makes host view heaps of 1,000,000 views at most, and the title
-  asks for 1,245,184. With `VICTORY_DYNAMIC_SLOTS=524288`, 475,711 are direct and the rest are
-  made afresh per draw. The logs show no title slot read past the heap.
+  asks for 1,245,184. The title's slots that do not fit are made afresh per draw in the
+  dynamic pool, so a bigger pool buys more than the direct slots it takes:
+  - with `VICTORY_DYNAMIC_SLOTS=524288`, the pool ran out in bursts (14,829 draws dropped in
+    run O23, 4,185 in run O33: things invisible for a while);
+  - with `655360` (run O34), none were dropped;
+  - the code allows up to 750,000.
+
+  The logs show no title slot read past the heap.
 
 ## Credits
 
