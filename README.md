@@ -109,12 +109,17 @@ only those programs are translated again.
 **Underwater** (run O24): `926c46bab3b86bd6` and `a10179ab7eda0dc3`, the underwater lighting
 programs (fxceless #1248, trustno1 #539), were refused by the card in every run, and the view
 under water was black with only flares. In the wave-wide list they run: the water is lit.
-Still open: the surface seen from below is a dark, blocky band, and the sea floor shows no
-sand (fish and plants only).
+That left the surface seen from below as a dark, blocky band, with no sand on the sea floor.
+Run O25 added `02384a60fda6f2d0` and `6b82bc7d22016cb5` (the other two programs the card
+refused) to the wave-wide list: none refused since, and the sea floor came partly back.
+Run O26 also put the two underwater programs in the paired list (exact, not approximated):
+under water now looks the way the game should, a green haze lit from the surface (the
+black horizon on diving and the plants left behind on screen in run O25 are still to be
+checked again). No program refused in that run.
 
 ```powershell
-$env:VICTORY_WAVE_WIDE_ONLY="5dc3b25986622949,6f225b641c5b0708,926c46bab3b86bd6,a10179ab7eda0dc3"
-$env:VICTORY_WAVE_PAIRS_ONLY="5dc3b25986622949,6f225b641c5b0708"
+$env:VICTORY_WAVE_WIDE_ONLY="5dc3b25986622949,6f225b641c5b0708,926c46bab3b86bd6,a10179ab7eda0dc3,02384a60fda6f2d0,6b82bc7d22016cb5"
+$env:VICTORY_WAVE_PAIRS_ONLY="5dc3b25986622949,6f225b641c5b0708,926c46bab3b86bd6,a10179ab7eda0dc3"
 $env:VICTORY_WAVE_PAIRS_FP32="non-ieee-rne-ftz"
 $env:VICTORY_WAVE_WIDE_AUTO="0"   # trustno1 #281 off: small black squares on Cal and Jason
 $env:VICTORY_WAVE_WHY="1"         # diagnostics in the shaders log
@@ -248,8 +253,9 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
   dog white-faced in the car once (run O7b), the baby's shading wrong again in run O8.
 - **Spots on Donnie** (white after the cocaine scene).
 - A **sandy bank** goes black or away as the camera comes near.
-- Four refused effect programs (`02384a60fda6f2d0`, `926c46bab3b86bd6`,
-  `6b82bc7d22016cb5`, and `a10179ab7eda0dc3`, first reached in run O7, about 7 minutes in).
+- Four effect programs refused from run O7 (`02384a60fda6f2d0`, `926c46bab3b86bd6`,
+  `6b82bc7d22016cb5`, and `a10179ab7eda0dc3`): all run since `ligne-eau.txt` lists them
+  (runs O25 and O26).
 - Dynamic descriptor slots run out in bursts (576 to 1,372 draws left out in a second, once
   or twice a run).
 - For the record: an RTX 4090 makes host view heaps of 1,000,000 views at most, and the title
