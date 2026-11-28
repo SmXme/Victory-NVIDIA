@@ -367,9 +367,17 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
 
 **Water still needs work**
 
-- **The ground under and beside the water is back, but not all lit right.** Since run O28
-  more of it is drawn, but parts of it, the sand banks at the starting spot above all,
-  still show black light or a black texture over them.
+- **Black sand near the player.** The ground under and beside the water is back, but:
+  - the beach behind the starting spot stays black;
+  - some beaches turn black, or go away, as the camera comes near, while sand further off
+    is right.
+  
+  It is not our light stand-in: with `VICTORY_AMBIENT=0` (run O35, the title's own light)
+  it is the same. Other trees have the same bug and no fix (trustno1 #583, #1244, #701).
+  The lead we have is the two device methods the title calls to make pipelines and that
+  no tree implements yet (`0x1c8`, over 16,384 calls a run; `0x218`, over 2,048;
+  trustno1 #855). The title goes without each of those pipelines, silently. Their
+  descriptions name machine code at card addresses, not containers of the shader pack.
 - **Reflections on the water and the sun's glints** are not right yet. Every ray misses
   (`VICTORY_BVH_MISS=1`), so the water's reflections come from the screen alone or from the
   stand-in.
