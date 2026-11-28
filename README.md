@@ -28,7 +28,10 @@ Series S profile; we do not use them.
   (`VICTORY_RENDER_SCALE=0.6667`, the most the title accepts, see
   [Tried and dropped](#tried-and-dropped)), then brought to the output by **the title's own
   temporal upscaler** (`VICTORY_OWN_UPSCALER=1`).
-- **30 fps lock** (`VICTORY_PRECISE_PACE=1`, the title's own 33.3 ms interval).
+- **No frame lock** (`VICTORY_TARGET_FPS=uncapped`, since 2026-11-28): about 37 to 50 fps
+  on an RTX 4090 against 28 at the title's own 30 fps; the title times its frames itself, so
+  the game does not run faster. Remove it from the line for the 30 fps lock
+  (`VICTORY_PRECISE_PACE=1`).
 - Rays: every ray misses (`VICTORY_BVH_MISS=1`: the title's ray-tracing structure builder
   cannot run on NVIDIA). `ligne-eau.txt` sets `VICTORY_SKIP_PIPELINES=none`, so no pipeline
   is left out.
@@ -113,22 +116,35 @@ car, the two women with the baby, the diner, open water. All these are **runtime
 (not part of the shader cache key): no `victory shaders` after changing them. They are all
 in `ligne-proud.txt`.
 
-### Light: the stand-in only cleans the title's own indirect light
+### Light: the stand-in replaces the title's own indirect light (2026-11-28)
 
-Proudnoob4's values made the stand-in (`crates/victory-gpu/src/ambient.rs`) light the scene
-itself: `LEFTOVER=0` replaces the title's indirect light with the stand-in's estimate (flat
-cutscenes), and `MARCH=3` capped the ray-marched in-scatter (flat clouds). Now the title's
-own indirect light is kept, and only its outliers are cut (the violet probe garbage):
+The smears on the banknotes, the boat's hull and the skin were in the **indirect light**
+only: in shadow, never where the sun lights. Without rays, the title's program that resolves
+its screen probes (`CS_ScreenProbes_TemporalResolve_*`) leaves in tiles of the picture what
+the probes' memory held, and its history drags those tiles over several frames (shorter
+trails at a higher frame rate). Right after that program the stand-in
+(`crates/victory-gpu/src/ambient.rs`) raises the light to `AMBIENT` times its estimate and
+bounds it by `MOST` times it; `LEFTOVER=0` drops the title's light there altogether.
 
-| Variable | Proudnoob4 | Now | Effect |
+| Variable | Proudnoob4 | 2026-11-27 | Now | Effect |
+|---|---|---|---|---|
+| `VICTORY_AMBIENT` | `0.75` | `0.05` | `0.8` | share of the stand-in's estimate (also scales its floor and caps) |
+| `VICTORY_AMBIENT_LEFTOVER` | `0` | `1` | `0` | `0`: the title's indirect light dropped, the stand-in's estimate instead |
+| `VICTORY_AMBIENT_MOST` | `2` | `120` | `120` (no effect with `LEFTOVER=0`) | how many times the estimate the title's own light may keep |
+| `VICTORY_AMBIENT_MARCH` | `3` | `0` | `0` | no cap on the ray-marched in-scatter: the clouds get their volume back |
+| `VICTORY_AMBIENT_AIR` | `1.5` | `0` | `0` | no cap on the air's (froxel) in-scattering |
+| `VICTORY_AMBIENT_SHADE` | `1.1,0.6` | `0` | `0` | no added shade in creases |
+| `VICTORY_AMBIENT_REFLECT` | `0.65` | `10` | `0.65` | glossy reflections history at most `REFLECT` x `AMBIENT` x the light around (0.5 in both lines) |
+
+Runs of 2026-11-28 (uncapped), same route:
+
+| Run | Values | Smears in shadow | Faces, dark places |
 |---|---|---|---|
-| `VICTORY_AMBIENT` | `0.75` | `0.05` | share of the stand-in's estimate (also scales its floor and caps) |
-| `VICTORY_AMBIENT_LEFTOVER` | `0` | `1` | keeps the title's indirect light (`0` replaces it: flat cutscenes) |
-| `VICTORY_AMBIENT_MOST` | `2` | `120` | how many times the estimate the title's own light may keep; `60` left the car cutscene a bit dark |
-| `VICTORY_AMBIENT_MARCH` | `3` | `0` | no cap on the ray-marched in-scatter: the clouds get their volume back |
-| `VICTORY_AMBIENT_AIR` | `1.5` | `0` | no cap on the air's (froxel) in-scattering |
-| `VICTORY_AMBIENT_SHADE` | `1.1,0.6` | `0` | no added shade in creases |
-| `VICTORY_AMBIENT_REFLECT` | `0.65` | `10` | glossy reflections keep their strength |
+| O11b | 2026-11-27 line | all there | right |
+| O14 | `AMBIENT=0.8`, `MOST=4` | a little fewer | right |
+| O15 | `AMBIENT=0.8`, `LEFTOVER=0` | **most gone**; a few black pixels, water reflections on the hull | dark places flatter |
+| O16 | O15 + `REFLECT=0.65` | most gone (kept) | dark places flatter; the baby's mother's and the warden's faces odd shadows, Jason's beard faint |
+| O17 | `AMBIENT=0.8`, `MOST=2`, `REFLECT=0.65` | back on the banknotes, thighs and hull | Jason's beard back, the faces still odd |
 
 Kept as Proudnoob4 has them: `SETTLE=250,3`, `SPECULAR=0.8,0.1`, `SPECULAR_ALPHA=clamp`
 (eyes, glasses).
@@ -208,13 +224,15 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
 
 ## Still open
 
-- **Smears** on the banknotes, the boat and some thighs, mostly near the bottom of the
-  picture (what is closest to the camera and moves fastest). Not the heat-haze pass (left
-  out in a test: no change). On trustno1's build the same smears showed with DLSS (DLAA)
-  at a 30 fps lock and not with DLSS Quality uncapped: the 30 fps lock or the native
-  scale is the next thing to tell apart. Not the ~260 `placed unordered texture view that
-  is not mirrored` lines either: every one of them is a shader view of address 0, a null
-  view the title makes on purpose.
+- **Smears** in shadow (banknotes, boat hull, thighs): mostly gone with the stand-in in
+  place of the title's indirect light (above); a few black pixels and the water's
+  reflections on the hull are left. Not the 30 fps lock (run O11, uncapped: still there),
+  not the heat-haze pass, not trustno1 #281 (run O12) nor the ray-traced passes (run O13,
+  left out). Not the ~260 `placed unordered texture view that is not mirrored` lines
+  either: every one of them is a shader view of address 0, a null view the title makes on
+  purpose.
+- **Faces** with odd shadows (the baby's mother, the warden) since the title's indirect
+  light is dropped: the stand-in has no occlusion but the creases'.
 - **Faces** right in most runs since `VICTORY_PRELUDE_UPLOADS=1`, but not all: Lucia and the
   dog white-faced in the car once (run O7b), the baby's shading wrong again in run O8.
 - **Spots on Donnie** (white after the cocaine scene).
