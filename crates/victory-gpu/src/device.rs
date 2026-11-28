@@ -369,6 +369,8 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         // SAFETY: the title's out pointer (a local of its own).
         unsafe { *out = std::ptr::null() };
     }
+    #[cfg(windows)]
+    dump_description(SLOT, calls, desc as usize);
     if calls <= 4 || calls.is_power_of_two() {
         // Sixteen 64-bit words at `at`, read through the kernel: neither
         // pointer is known to be mapped.
@@ -397,6 +399,96 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         );
     }
     E_NOTIMPL
+}
+
+/// With `VICTORY_PIPELINE_DUMP` set to a folder: the first
+/// `VICTORY_PIPELINE_DUMP_MOST` (64) descriptions each of the two methods
+/// get, written there as `<slot>-<call>.txt`: the description's 64 words,
+/// what each word that looks like an address is followed by (a size: that
+/// many bytes, up to 64 KiB, also kept raw as `<slot>-<call>-w<word>.bin`;
+/// no size: 256 bytes), so that what the methods are given can be read.
+#[cfg(windows)]
+fn dump_description(slot: usize, calls: u32, desc: usize) {
+    use std::fmt::Write as _;
+    use std::sync::OnceLock;
+    static DIR: OnceLock<Option<(std::path::PathBuf, u32)>> = OnceLock::new();
+    let Some((dir, most)) = DIR.get_or_init(|| {
+        let dir = std::path::PathBuf::from(std::env::var_os("VICTORY_PIPELINE_DUMP")?);
+        std::fs::create_dir_all(&dir).ok()?;
+        let most = std::env::var("VICTORY_PIPELINE_DUMP_MOST")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(64);
+        Some((dir, most))
+    }) else {
+        return;
+    };
+    if calls > *most || desc == 0 {
+        return;
+    }
+    let read = |at: usize, n: usize| -> Vec<u8> {
+        let mut bytes = vec![0u8; n];
+        let got = crate::host::read_there(at as *const u8, &mut bytes);
+        bytes.truncate(got);
+        bytes
+    };
+    let words = |bytes: &[u8]| -> Vec<u64> {
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c))
+            .collect()
+    };
+    let hex = |text: &mut String, at: usize, bytes: &[u8]| {
+        for (i, row) in bytes.chunks(16).enumerate() {
+            let _ = write!(text, "  {:#014x}:", at + i * 16);
+            for b in row {
+                let _ = write!(text, " {b:02x}");
+            }
+            for _ in row.len()..16 {
+                text.push_str("   ");
+            }
+            text.push_str("  ");
+            text.extend(row.iter().map(|&b| {
+                if (0x20..0x7f).contains(&b) { b as char } else { '.' }
+            }));
+            text.push('\n');
+        }
+    };
+    let address = |w: u64| (0x10000..0x8000_0000_0000).contains(&w);
+    let stem = format!("{slot:x}-{calls}");
+    let mut text = String::new();
+    let description = words(&read(desc, 512));
+    let _ = writeln!(text, "slot {slot:#x}, call {calls}, description at {desc:#x}");
+    for (i, w) in description.iter().enumerate() {
+        let _ = writeln!(text, "w{i:02} {w:#018x}");
+    }
+    let mut i = 0;
+    while i < description.len() {
+        let w = description[i];
+        if !address(w) {
+            i += 1;
+            continue;
+        }
+        let size = description.get(i + 1).copied().filter(|s| (1..=0x10_0000).contains(s));
+        let n = size.map_or(256, |s| (s as usize).min(0x1_0000));
+        let bytes = read(w as usize, n);
+        let magic = bytes.get(..4).map(|m| String::from_utf8_lossy(m).into_owned());
+        let _ = writeln!(
+            text,
+            "\nw{i:02} -> {w:#x}, size {}, read {} bytes, starts {:?}",
+            size.map_or("none".into(), |s| format!("{s:#x}")),
+            bytes.len(),
+            magic
+        );
+        hex(&mut text, w as usize, &bytes[..bytes.len().min(if size.is_some() { 0x400 } else { 256 })]);
+        if size.is_some() && !bytes.is_empty() {
+            let _ = std::fs::write(dir.join(format!("{stem}-w{i:02}.bin")), &bytes);
+        }
+        i += if size.is_some() { 2 } else { 1 };
+    }
+    let _ = std::fs::write(dir.join(format!("{stem}.txt")), text);
 }
 
 /// The host device's state: the console's device is removed when the host's is

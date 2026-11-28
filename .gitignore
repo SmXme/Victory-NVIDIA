@@ -85,3 +85,4 @@ victory-*.log
 *.dmp
 # Patches exported for sharing (git format-patch)
 /water-patches/
+pipeline-dumps/
