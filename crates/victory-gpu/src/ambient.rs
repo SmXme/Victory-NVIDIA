@@ -39,6 +39,9 @@
 //! `VICTORY_AMBIENT_SPECULAR_WATER=<multiple>` (off by default) also clamps
 //! the water layer (`MISS_WATER`), left alone otherwise, to that multiple of
 //! the room mean the glass layer is clamped to.
+//! `VICTORY_AMBIENT_MATCH=<multiple>` (off by default) raises the whole
+//! stand-in, slowly, towards the mean of the title's own light, up to that
+//! multiple and never below what it gives now.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Mutex, OnceLock};
@@ -225,6 +228,15 @@ fn specular_water_for(specular: bool, set: &str) -> f32 {
     if specular { multiple(set) } else { 0.0 }
 }
 
+/// The most the stand-in's light is raised to match the mean of the title's
+/// own (`VICTORY_AMBIENT_MATCH=<multiple>`; unset or 0: not raised). One gain
+/// for the whole image, slow, never below 1, so dark scenes the title lights
+/// get that light back without the title's smears.
+fn ambient_match() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| multiple(&std::env::var("VICTORY_AMBIENT_MATCH").unwrap_or_default()))
+}
+
 fn multiple(set: &str) -> f32 {
     set.trim().parse().ok().filter(|v: &f32| v.is_finite() && *v > 0.0).unwrap_or(0.0)
 }
@@ -321,17 +333,22 @@ fn shade() -> [f32; 2] {
 }
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=14, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
+#define RS "RootConstants(num32BitConstants=15, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
+// After the cells' places: the gain that brings the stand-in's mean up to
+// the title's (`VICTORY_AMBIENT_MATCH`), then one sample a block of both.
+#define GAIN (2 * CELLS + 1)
+#define SAMPLES (GAIN + 1)
+#define SAMPLE_COUNT 4096
 #define PX 160
 #define PY 90
 cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; float reflect_cap;
-    float jump; uint chroma_scrub;
+    float jump; uint chroma_scrub; float match_cap;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
@@ -376,6 +393,23 @@ void mean() {
     float a = max(dot(now, LUMA), 1e-5), b = max(dot(was.rgb, LUMA), 1e-5);
     float share = (jump > 0.0 && max(a / b, b / a) > jump) ? 1.0 : follow;
     cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, share) : now, 1.0);
+    // The title's light against the stand-in's, from the samples the last
+    // raise left: a slow gain of the whole image, never below 1 nor above
+    // the cap, so the title's own smears never come back pixel by pixel.
+    if (match_cap > 0.0) {
+        float title = 0.0, ours = 0.0;
+        for (uint k = 0; k < SAMPLE_COUNT; k++) {
+            float4 s = cells[SAMPLES + k];
+            if (s.w > 0.0) { title += s.x; ours += s.y; }
+            cells[SAMPLES + k] = 0.0;
+        }
+        float g = max(cells[GAIN].x, 1.0);
+        if (ours > 1e-4) {
+            float target = clamp(title / ours, 1.0, match_cap);
+            g = lerp(g, target, 0.05);
+        }
+        cells[GAIN] = float4(g, title, ours, 1.0);
+    }
 }
 #endif
 
@@ -621,6 +655,20 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    if (match_cap > 0.0) {
+        // One pixel a block (wider blocks past 2560 wide) samples the
+        // title's light here and the stand-in's, before the gain.
+        uint stride = 32u * max(1u, (width + 2559u) / 2560u);
+        if (at.x % stride == 0 && at.y % stride == 0) {
+            uint k = (at.y / stride) * ((width + stride - 1) / stride) + at.x / stride;
+            if (k < SAMPLE_COUNT) {
+                float3 t = unpack(light[p]);
+                t = any(isnan(t)) || any(isinf(t)) ? 0.0 : clamp(t, 0.0, 64.0);
+                cells[SAMPLES + k] = float4(dot(t, LUMA), min(dot(found, LUMA), 64.0), 0.0, 1.0);
+            }
+        }
+        found *= clamp(cells[GAIN].x, 1.0, match_cap);
+    }
     if (most <= 0.0) {
         light[p] = pack(found);
         return;
@@ -653,7 +701,8 @@ void raise(uint3 at : SV_DispatchThreadID) {
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
-const CELL_BYTES: u64 = (2 * CELLS + 1) * 16;
+/// (The cells, their mean, their places, the gain and its samples: see `GAIN`.)
+const CELL_BYTES: u64 = (2 * CELLS + 2 + 4096) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
 /// Ring of UAV descriptors for `clear_march` (4096 lasts ~500 frames).
 const MARCH_VIEWS: u32 = 4096;
@@ -887,7 +936,7 @@ pub(crate) fn clear_march(list: &HostList, image: This) -> bool {
     list.keep(&pass.cells);
     list.keep(&pass.points);
     let slot = pass.next.fetch_add(1, AtomicOrdering::Relaxed) % MARCH_VIEWS;
-    let mut words = [0u32; 14];
+    let mut words = [0u32; 15];
     words[10] = march().to_bits();
     let l = &list.list;
     uav_barrier(l);
@@ -902,7 +951,7 @@ pub(crate) fn clear_march(list: &HostList, image: This) -> bool {
         host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&view), cpu);
         l.SetDescriptorHeaps(&[Some(views.clone())]);
         l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 14, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, 15, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(2, gpu);
         l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
@@ -954,14 +1003,14 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         if *said < 6 {
             *said += 1;
-            tracing::info!(?role, size = ?views.size, level, constant, alpha_clamp = views.alpha_clamp, water = views.water, "a stand-in for the indirect light");
+            tracing::info!(?role, size = ?views.size, level, constant, alpha_clamp = views.alpha_clamp, water = views.water, matched = ambient_match(), "a stand-in for the indirect light");
         }
     }
     list.keep(&pass.cells);
     list.keep(&pass.points);
     let [strength, radius] = shade();
     let floats = [level, constant, strength, radius, 0.1, 0.45];
-    let mut words = [0u32; 14];
+    let mut words = [0u32; 15];
     for (to, v) in words.iter_mut().zip(floats) {
         *to = v.to_bits();
     }
@@ -979,6 +1028,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[10] = air().to_bits();
     words[11] = reflect().to_bits();
     words[13] = u32::from(chroma_scrub());
+    words[14] = ambient_match().to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -986,7 +1036,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     unsafe {
         uav_barrier(l);
         l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 14, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, 15, words.as_ptr().cast(), 0);
         if let Some(depth) = views.depth {
             l.SetComputeRootDescriptorTable(1, depth);
         }
