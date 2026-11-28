@@ -145,9 +145,9 @@ Kept as Proudnoob4 has them: `SETTLE=250,3`, `SPECULAR=0.8,0.1`, `SPECULAR_ALPHA
 About half as many textures due per frame (the log's `the queue: ... N of them due`: 380 →
 186 on average).
 
-New switch, **not** set in the line: `VICTORY_RECHECK_FRAMES=<n>,<n>,...` (`draw.rs`): the
+Switch set in the line since run O9 (see the Optimizations table): `VICTORY_RECHECK_FRAMES=<n>,<n>,...` (`draw.rs`): the
 frames after an upload at which a texture picked by index is looked at again (default
-`4,12,40,120,400,1200,3600`). Other schedules did not remove the lingering textures.
+`4,12,40,120,400,1200,3600`).
 
 ### Tried and dropped
 
@@ -184,7 +184,7 @@ kept or dropped by a run of the opening (bar, boat chase) on an RTX 4090:
 | The pipeline library is not saved mid-burst or under host memory pressure | trustno1 #81 (adapted) | yes |
 | A dispatch waits for its compute pipeline, at most 8 s a frame | trustno1 #243 + #315 | yes |
 | Pipeline library loads wait only for the same name | fxceless #1442 | yes |
-| Textures the title paints unnoticed are looked at every few frames (`VICTORY_RECHECK_HOT=<frames>`) | here (`draw.rs`) | **yes, `2` in the line**: the baby's eye shadows right; changes caught 1-4 frames after instead of 12-41 |
+| Textures the title paints unnoticed are looked at every few frames (`VICTORY_RECHECK_HOT=<frames>`) | here (`draw.rs`) | **yes, `1` in the line** (run O9), with `VICTORY_RECHECK_FRAMES` looking every 120 frames up to 1,800: the baby clean; the baby's textures caught 759 frames after instead of 1,769, then every frame |
 | NaN scrub on typed buffer stores too | trustno1 #15 | **yes** (`VICTORY_NAN_SCRUB=1` is in the line already): Cal's face shadows right, same fps; about 300 pipelines change, so the first run after `victory shaders` makes them in game (a minute of stops, draws left out meanwhile) |
 | Physical page numbers freed are given out again before they pass the title's 21 bits | trustno1 #55 (by hand, `xmem.rs`) | yes (for long sessions; no change seen in a short run) |
 
