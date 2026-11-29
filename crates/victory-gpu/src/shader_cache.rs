@@ -183,6 +183,7 @@ fn list_marks(name: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<Vec<u8
         v.to_ascii_lowercase().split(',').map(str::trim).any(|h| !h.is_empty() && name.starts_with(h))
     }) {
         marks.extend_from_slice(b"nan scrub one;");
+        marks.extend_from_slice(var("VICTORY_NAN_SCRUB_ONE_AS").unwrap_or_default().as_bytes());
     }
     (!marks.is_empty()).then_some(marks)
 }

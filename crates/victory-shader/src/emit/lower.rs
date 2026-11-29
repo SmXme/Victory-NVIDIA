@@ -13461,7 +13461,21 @@ impl<'a> Lower<'a> {
         let a = self.unary(6, f);
         let inf = self.s.m.f32(0x7f80_0000);
         let bad = self.s.m.cmp(c, pred::UGE, a, inf);
-        let to = if super::nan_scrub_one() { 0x3f80_0000 } else { nan_scrub_to().unwrap_or(0) };
+        let one = super::nan_scrub_one();
+        if one && std::env::var_os("VICTORY_NAN_SCRUB_ONE_AS").is_some_and(|v| v == "finite") {
+            // A NaN 0 (what a unorm target takes it as), an infinity the
+            // largest half of its sign (what a unorm target saturates it
+            // to, and a half target keeps finite).
+            let nan = self.s.m.cmp(c, pred::UNO, f, f);
+            let zero = self.s.m.f32(0);
+            let neg = self.s.m.cmp(c, pred::OLT, f, zero);
+            let up = self.s.m.f32(0x477f_e000);
+            let down = self.s.m.f32(0xc77f_e000);
+            let big = self.s.m.select(c, neg, down, up);
+            let r = self.s.m.select(c, nan, zero, big);
+            return self.s.m.select(c, bad, r, f);
+        }
+        let to = if one { 0x3f80_0000 } else { nan_scrub_to().unwrap_or(0) };
         let zero = self.s.m.f32(to);
         self.s.m.select(c, bad, zero, f)
     }
