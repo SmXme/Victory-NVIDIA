@@ -1,4 +1,4 @@
-# VIctory on NVIDIA: steady 30 fps, open water and underwater fixed, clouds and light
+# VIctory on NVIDIA: steady 30 fps, open water, underwater and near sand fixed, clouds and light
 
 A compatibility layer that runs the Xbox Series build of GTA VI (1.0.2.1) on Windows, here
 tuned for NVIDIA cards (RTX 4090, Windows 11). **This repository contains no game files.**
@@ -353,9 +353,66 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
 62.7 ms; with the ports above 28.4 / 54.9 ms (28.1 fps with #15, its pipelines made);
 28.6 / 51.2 ms in run O8; 27.8 / 54.4 ms in run O19 (30 fps lock, the stand-in on).
 
+## Black sand near the player: solved (2026-11-29, runs O51-O91)
+
+**What was wrong.** Two pixel programs of the terrain's near layers, `7684dd778f02c82f` and
+`768b3b09838ccf17`, write an infinity into some of their targets. On the console those
+targets are unorm, and the card saturates the infinity to 1. Here, `VICTORY_NAN_SCRUB=1`
+replaced it with 0. The terrain program that reads those layers (`d4a26c61d22bc186`) then
+wrote an albedo of 0: black sand, near the player only.
+
+**The fix, in `ligne-proud.txt`.** Those two programs take an infinity as the largest
+finite half of its sign (±65504) and a NaN as 0:
+
+```powershell
+$env:VICTORY_NAN_SCRUB="1"; $env:VICTORY_NAN_SCRUB_ONE="7684dd778f02c82f,768b3b09838ccf17"; $env:VICTORY_NAN_SCRUB_ONE_AS="finite"
+```
+
+Run O91 checked it: the sand is right near and far, during and after the opening cutscene,
+and under water.
+
+**How it was found.** This took several steps:
+
+1. Frame captures with the host copies of every sampled texture read back level by level
+   (`VICTORY_LIST_SLOTS`, the `~levels copy` lines, `frame-N-slotS-Lk` PNGs with BC1-3
+   decoded).
+2. A pixel history: `VICTORY_PIXEL=x,y;...` follows every colour target of the G-buffer op
+   by op, in `frame-N-pixel.txt`.
+3. A search by halves over the frame's programs, with `VICTORY_NAN_SCRUB_ONE=<prefixes>`
+   (only the programs named get a new shader cache key, so a step translates those alone).
+
+These tools are in the diagnostics build only.
+
+**New switches:**
+
+| Switch | What it does |
+|---|---|
+| `VICTORY_NAN_SCRUB=2` | 1.0 in place of a NaN or an infinity |
+| `VICTORY_NAN_SCRUB=3` | the `finite` rule in every program |
+| `VICTORY_NAN_SCRUB_ONE=<prefixes>` | the named programs get 1.0, or the `finite` rule with `VICTORY_NAN_SCRUB_ONE_AS=finite` |
+
+**`VICTORY_NAN_SCRUB=3` was tried and dropped.** It brought back:
+
+- the blur oval of the opening cutscene;
+- a black sun and black reflections;
+- once, a white face on the baby.
+
+It did bring back the overlay behind the CHAPTER 1 title. Some other program needs the
+`finite` rule for that one: still to find.
+
+**Frame rate in run O91.** About 30 fps, the lock of `VICTORY_TARGET_FPS=30`. Frames take
+about 15 to 21 ms of preparing out of 33, so a higher lock is worth a try.
+
+**FPS box.** It now has a line `RES <rendered> > <shown>`, and the text is smaller (a
+sixtieth of the frame's height a glyph instead of a fortieth). The rendered size is the
+largest viewport of the last second drawn with a depth target and three colour targets or
+more bound: the scene's G-buffer. Counting every pass with a depth target read 4K > 4K,
+because the passes after the upscale run at the output size.
+
 ## Other local changes
 
-- fxceless's corner FPS box (`crates/victory-gpu/src/fpsbox.rs`, `stats.rs`), a `-Log`
+- fxceless's corner FPS box (`crates/victory-gpu/src/fpsbox.rs`, `stats.rs`; here with a
+  line of the rendered and shown sizes, and smaller), a `-Log`
   switch for `scripts/play-nvidia.ps1`, the script-free launch lines `ligne-proud.txt` and
   `ligne-eau.txt`;
 - trustno1 PR #58: placed views (the prison warden's pink/violet striped face);
@@ -367,17 +424,10 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
 
 **Water still needs work**
 
-- **Black sand near the player.** The ground under and beside the water is back, but:
-  - the beach behind the starting spot stays black;
-  - some beaches turn black, or go away, as the camera comes near, while sand further off
-    is right.
-  
-  It is not our light stand-in: with `VICTORY_AMBIENT=0` (run O35, the title's own light)
-  it is the same. Other trees have the same bug and no fix (trustno1 #583, #1244, #701).
-  The lead we have is the two device methods the title calls to make pipelines and that
-  no tree implements yet (`0x1c8`, over 16,384 calls a run; `0x218`, over 2,048;
-  trustno1 #855). The title goes without each of those pipelines, silently. Their
-  descriptions name machine code at card addresses, not containers of the shader pack.
+- Solved: **black sand near the player** (2026-11-29, see above).
+- **The overlay behind the CHAPTER 1 title** is black and see-through. It is right with
+  `VICTORY_NAN_SCRUB=3`, so some program needs the `finite` rule. Which one is still to
+  find, by halves as for the sand.
 - **Reflections on the water and the sun's glints** are not right yet. Every ray misses
   (`VICTORY_BVH_MISS=1`), so the water's reflections come from the screen alone or from the
   stand-in.
@@ -403,7 +453,8 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
 **Faces** (they change from one run to the next)
 
 - Jason's or Cal's **beard is missing** in some runs. No pipeline is made and no texture is
-  late in those runs, so the stand-in is the likely cause.
+  late in those runs, so the stand-in is the likely cause. Seen again in run O92, after a
+  few launches, together with a missing middle piece of a bridge in a cutscene.
 - **Odd shadows** on some faces (the baby's mother, the warden). Once the mother's mouth;
   once the principal's face and Jason's eyes (run O27).
 - Faces are right in most runs since `VICTORY_PRELUDE_UPLOADS=1`, but not all: Lucia and the
@@ -431,7 +482,9 @@ Run figures (fps / mean of the windows' 99th percentile of frame times): before 
   - with `655360` (run O34), none were dropped;
   - the code allows up to 750,000.
 
-  The logs show no title slot read past the heap.
+  Runs O91 and O92 log about 260 to 270 `title slot past the host heap` lines, so some
+  title slots are read past the heap after all. Those views read nothing, which could leave
+  parts of models or textures out (the bridge, the beards). Still to look at.
 
 ## Credits
 
