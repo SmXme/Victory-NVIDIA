@@ -123,10 +123,11 @@ pub extern "system" fn CreateWindowExW(
 
 /// `VICTORY_BORDERLESS=1`: the title's top-level window covers the whole
 /// primary monitor without a frame (what it shows is scaled to it), not a
-/// framed window fitted to the work area ([`fit`]).
+/// framed window fitted to the work area ([`fit`]). `=fit` too, and the
+/// host presents the frame in its proportions, black bars around.
 fn borderless() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BORDERLESS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BORDERLESS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("fit")))
 }
 
 /// The style and place a title window is made with: [`borderless`] for a

@@ -1203,6 +1203,17 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// A 16:9 frame on a 21:9 screen gets bars beside, on a 4:3 one above
+    /// and below; the same proportions, none.
+    #[test]
+    fn the_canvas_keeps_the_frames_proportions_in_the_window() {
+        assert_eq!(super::canvas_for((3840, 2160), (3440, 1440)), (5160, 2160));
+        assert_eq!(super::canvas_for((3840, 2160), (1600, 1200)), (3840, 2880));
+        assert_eq!(super::canvas_for((3840, 2160), (2560, 1440)), (3840, 2160));
+        assert_eq!(super::canvas_for((3840, 2160), (1920, 1081)), (3840, 2160));
+        assert_eq!(super::canvas_for((3840, 2160), (0, 0)), (3840, 2160));
+    }
+
     /// A list of ours is found by its name, with the debug layer's note or not.
     #[cfg(feature = "diagnostics")]
     #[test]
@@ -9891,6 +9902,12 @@ struct Presenter {
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
+    /// The swap chain's buffers: the frame's size, or with
+    /// [`fit_to_window`] a canvas of the window's proportions holding it in
+    /// the middle, black around.
+    canvas: (u32, u32),
+    /// One render target view, to clear the canvas's black bars.
+    bars: Option<ID3D12DescriptorHeap>,
     copy: HostList,
     /// With presents sent ahead ([`late_free_present`]): a list for each
     /// present in the air, and the submission it last flew as (it is used
@@ -10410,14 +10427,15 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
+            let canvas = canvas(p.hwnd, width, height);
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(BUFFERS, width, height, format, DXGI_SWAP_CHAIN_FLAG(0))
+                    .ResizeBuffers(BUFFERS, canvas.0, canvas.1, format, DXGI_SWAP_CHAIN_FLAG(0))
             };
             match resized {
                 Ok(()) => {
-                    (p.width, p.height, p.format) = (width, height, format);
+                    (p.width, p.height, p.format, p.canvas) = (width, height, format, canvas);
                     tracing::info!(
                         width,
                         height,
@@ -10464,13 +10482,19 @@ impl Host {
             };
             copy.reset();
             let list = &copy.list;
+            // With a canvas wider or taller than the frame: its bars black.
+            let fitted = p.canvas != (width, height);
+            let mut back_was = D3D12_RESOURCE_STATE_PRESENT;
+            if fitted && let Some(bars) = &p.bars {
+                let rtv = bars.GetCPUDescriptorHandleForHeapStart();
+                self.device.CreateRenderTargetView(&back, None, rtv);
+                list.ResourceBarrier(&[transition(&back, back_was, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+                list.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 1.0], None);
+                back_was = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            }
             list.ResourceBarrier(&[
                 transition(texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                transition(
-                    &back,
-                    D3D12_RESOURCE_STATE_PRESENT,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                ),
+                transition(&back, back_was, D3D12_RESOURCE_STATE_COPY_DEST),
             ]);
             // LOCAL (port of fxceless #1189): the second plane laid over the
             // first, into a texture of ours shown instead (`crate::compose`).
@@ -10478,10 +10502,25 @@ impl Host {
             if let Some(laid) = &laid {
                 copy.keep(laid);
             }
-            list.CopyResource(&back, laid.as_ref().unwrap_or(texture));
+            let shown = laid.as_ref().unwrap_or(texture);
+            if fitted {
+                let to = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(&back),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                let from = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(shown),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                list.CopyTextureRegion(&to, (p.canvas.0 - width) / 2, (p.canvas.1 - height) / 2, 0, &from, None);
+            } else {
+                list.CopyResource(&back, shown);
+            }
             // LOCAL (port of fxceless's corner box): the frame rate and the
             // machine's load, into the corner of what is shown.
-            crate::fpsbox::draw(self, list, &back, (width, height, format));
+            crate::fpsbox::draw(self, list, &back, (p.canvas.0, p.canvas.1, format));
             #[cfg(feature = "diagnostics")]
             let capture = crate::capture::wanted(frame)
                 .then(|| crate::capture::read_back(&self.device, list, texture))
@@ -10551,12 +10590,25 @@ impl Host {
             None => window(width, height)?,
         };
         self.log_video_memory("right before the swap chain is made");
+        let canvas = canvas(hwnd, width, height);
         // SAFETY: plain object creation for our window.
         unsafe {
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            let bars = if fit_to_window() {
+                self.device
+                    .CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                        NumDescriptors: 1,
+                        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                        NodeMask: 0,
+                    })
+                    .ok()
+            } else {
+                None
+            };
             let desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: width,
-                Height: height,
+                Width: canvas.0,
+                Height: canvas.1,
                 Format: format,
                 SampleDesc: DXGI_SAMPLE_DESC {
                     Count: 1,
@@ -10579,6 +10631,8 @@ impl Host {
                 width,
                 height,
                 format,
+                canvas,
+                bars,
                 copy,
                 ahead: Vec::new(),
                 hwnd,
@@ -10587,6 +10641,50 @@ impl Host {
                 panel: panel::Panel::new(),
             })
         }
+    }
+}
+
+/// `VICTORY_BORDERLESS=fit`: what is shown keeps the frame's proportions in
+/// the window (with `fit`, the title's window covers the whole screen, as
+/// with `1`), black bars beside or above and below, instead of being
+/// stretched to it (a 16:9 frame on a 21:9 screen).
+fn fit_to_window() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_BORDERLESS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("fit")))
+}
+
+/// The size of the swap chain's buffers for a frame of `width` by `height`
+/// shown in `hwnd`: the frame's own, or with [`fit_to_window`] the
+/// smallest canvas of the window's proportions that holds it.
+fn canvas(hwnd: HWND, width: u32, height: u32) -> (u32, u32) {
+    if !fit_to_window() {
+        return (width, height);
+    }
+    let mut rect = RECT::default();
+    // SAFETY: a window of this process; `rect` is ours.
+    if unsafe { GetClientRect(hwnd, &mut rect) }.is_err() {
+        return (width, height);
+    }
+    let (cw, ch) = ((rect.right - rect.left).max(0) as u64, (rect.bottom - rect.top).max(0) as u64);
+    let size = canvas_for((width, height), (cw, ch));
+    tracing::info!(width, height, window = ?(cw, ch), canvas = ?size, "the frame kept in proportion in the window (VICTORY_BORDERLESS=fit)");
+    size
+}
+
+/// See [`canvas`]: the frame `(w, h)` in a window `(cw, ch)`.
+fn canvas_for((w, h): (u32, u32), (cw, ch): (u64, u64)) -> (u32, u32) {
+    if cw == 0 || ch == 0 {
+        return (w, h);
+    }
+    let (w64, h64) = (u64::from(w), u64::from(h));
+    // Wider window: bars beside; taller: above and below. Within 1 % of
+    // the frame's own proportions: none.
+    if cw * h64 * 100 > w64 * ch * 101 {
+        ((h64 * cw).div_ceil(ch) as u32, h)
+    } else if w64 * ch * 100 > cw * h64 * 101 {
+        (w, (w64 * ch).div_ceil(cw) as u32)
+    } else {
+        (w, h)
     }
 }
 
