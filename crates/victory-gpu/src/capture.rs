@@ -450,6 +450,16 @@ fn dump_sampled(host: &crate::host::Host, frame: u64) {
     use std::fmt::Write;
     use std::sync::atomic::Ordering::Relaxed;
     let sampled = std::mem::take(&mut *SAMPLED.lock().unwrap_or_else(|e| e.into_inner()));
+    if sampled.is_empty() {
+        return;
+    }
+    // (One list for all: one each ran out of lists after eight, run O66.)
+    let Ok(list) = host.new_list() else {
+        tracing::warn!(n = sampled.len(), "host copies not read back: no list");
+        return;
+    };
+    let source = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    let mut done = Vec::new();
     for (slot, copy) in &sampled {
         let texture = &copy.texture;
         // SAFETY: a live resource.
@@ -457,9 +467,7 @@ fn dump_sampled(host: &crate::host::Host, frame: u64) {
         if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.SampleDesc.Count > 1 {
             continue;
         }
-        let Ok(list) = host.new_list() else { return };
         let state = D3D12_RESOURCE_STATES(crate::host::legal_state(texture, copy.state.load(Relaxed)) as i32);
-        let source = D3D12_RESOURCE_STATE_COPY_SOURCE;
         // SAFETY: an open list of ours and a live texture; level `l` of the
         // first slice is subresource `l`.
         let reads: Vec<_> = unsafe {
@@ -474,11 +482,14 @@ fn dump_sampled(host: &crate::host::Host, frame: u64) {
             }
             reads
         };
-        list.close();
-        host.execute(&[&list]);
+        done.push((*slot, texture, d, state, reads));
+    }
+    list.close();
+    host.execute(&[&list]);
+    for (slot, texture, d, state, reads) in &done {
         let mut text = format!(
             "slot {slot} host copy {:#x} {}x{} f{} levels {} state {:#x}:",
-            windows::core::Interface::as_raw(texture) as usize,
+            windows::core::Interface::as_raw(*texture) as usize,
             d.Width,
             d.Height,
             d.Format.0,
