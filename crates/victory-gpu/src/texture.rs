@@ -1810,10 +1810,27 @@ pub(crate) fn staged_memory(resource: This) -> Option<(u64, u64)> {
     Some((at as u64, len as u64))
 }
 
+/// `VICTORY_FINGERPRINT_STRIDE_KB` in bytes (at least 4 KiB); 0, the
+/// default: the three windows alone, as before.
+fn fingerprint_stride() -> usize {
+    static STRIDE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *STRIDE.get_or_init(|| {
+        let kb = std::env::var("VICTORY_FINGERPRINT_STRIDE_KB")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if kb > 0 {
+            tracing::info!(kb = kb.max(4), "texture change looks also read 256 bytes every that many KiB (VICTORY_FINGERPRINT_STRIDE_KB)");
+        }
+        if kb == 0 { 0 } else { kb.max(4) << 10 }
+    })
+}
+
 /// A fingerprint of the title memory `[at, at + len)`, never 0: of all of
 /// it up to 48 KiB, else of 16 KiB at its start, its middle and its end
-/// (a texture streams in whole mips; the small ones lie first). Read
-/// through the kernel, so pages not there count as zeros.
+/// (a texture streams in whole mips; the small ones lie first), and with
+/// [`fingerprint_stride`] of samples across the rest. Read through the
+/// kernel, so pages not there count as zeros.
 pub(crate) fn fingerprint(at: u64, len: u64) -> u64 {
     const WINDOW: usize = 16 << 10;
     thread_local! {
@@ -1835,6 +1852,30 @@ pub(crate) fn fingerprint(at: u64, len: u64) -> u64 {
             take(0, WINDOW);
             take((len / 2) & !0xfff, WINDOW);
             take(len - WINDOW, WINDOW);
+            // `VICTORY_FINGERPRINT_STRIDE_KB`: also 256 bytes at every that
+            // many KiB of the texture. The three windows miss a page the
+            // title streams into the rest of a large texture (the shore's
+            // ground colour: right from afar, black from near, painted
+            // again when looked away and erased when looked at, run O63).
+            let stride = fingerprint_stride();
+            if stride > 0 {
+                const SAMPLE: usize = 256;
+                let mut from = WINDOW;
+                let mut filled = 0;
+                while from + SAMPLE <= len - WINDOW {
+                    if filled + SAMPLE > read.len() {
+                        print = print.rotate_left(37) ^ digest(&read[..filled]).0;
+                        filled = 0;
+                    }
+                    read[filled..filled + SAMPLE].fill(0);
+                    crate::host::copy_mapped(read[filled..].as_mut_ptr(), (at as usize + from) as *const u8, SAMPLE, false);
+                    filled += SAMPLE;
+                    from += stride;
+                }
+                if filled > 0 {
+                    print = print.rotate_left(37) ^ digest(&read[..filled]).0;
+                }
+            }
         }
     });
     let first = (print as u64 ^ (print >> 64) as u64).to_le_bytes();
