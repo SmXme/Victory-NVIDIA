@@ -167,7 +167,8 @@ pub(crate) unsafe fn apply(base: usize, hash: &blake3::Hash) -> Option<(u32, u32
         return None;
     };
     if !hash.to_hex().starts_with(crate::hooks::BUILD_1_0_2_1) {
-        tracing::warn!("{NATIVE_OUTPUT_ENV}: not the 1.0.2.1 executable; nothing patched");
+        // Every image mapped comes here (the title's DLLs too).
+        tracing::debug!("{NATIVE_OUTPUT_ENV}: not the 1.0.2.1 executable; nothing patched");
         return None;
     }
     // SAFETY: every place lies in this build's mapped image.
