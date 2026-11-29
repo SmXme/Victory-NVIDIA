@@ -8,10 +8,11 @@
 //! title's own frame is not touched, so saved frames and everything read
 //! back from it are as before.
 //!
-//! The box has six lines, new once a second:
+//! The box has seven lines, new once a second:
 //!
 //! ```text
 //! 5.8 FPS  172 MS            the frames shown a second and a frame's time
+//! RES 1707X960 > 2560X1440   the size the title renders at > the shown one
 //! CPU 31%  GAME 5.2 CORES    all processors, all programs; this process
 //! TOP THREAD 97%             this process's busiest thread, of one processor
 //! GPU 41%  GAME 38%          the card's busiest engine: all programs; this one
@@ -22,7 +23,10 @@
 //! A thread near 100 % beside a card far from it is a frame held by that
 //! thread; a card near 100 % holds it itself; neither busy is waiting (for
 //! memory to cross between the two, mostly). The load comes from
-//! `crate::stats`, the card's memory from the host.
+//! `crate::stats`, the card's memory from the host. The size rendered at is
+//! that of the largest depth target drawn into with colour targets beside
+//! it in the last second (the scene's, not a shadow map's: those have no
+//! colour); the size shown is the back buffer's.
 //!
 //! The text is drawn on the CPU with a font of its own (5 by 7 dots a
 //! glyph) into one of four buffers the card copies from, taken in turn: a
@@ -32,7 +36,7 @@
 //! alone, `VICTORY_FPS_COUNTER=0` leaves the frame as the title drew it.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -40,6 +44,30 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 /// The frame rate in tenths of a frame a second, as last measured (once a
 /// second, by the presenter's meter); `u32::MAX` before the first.
 static TENTHS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The depth target last noted, so a target bound again is not looked at
+/// again; 0 after each text.
+static DEPTH_LAST: AtomicUsize = AtomicUsize::new(0);
+
+/// The largest depth target noted since the last text, width << 16 | height.
+static DEPTH_MOST: AtomicU32 = AtomicU32::new(0);
+
+/// Notes a depth target bound beside colour targets: the size the scene is
+/// rendered at.
+pub(crate) fn note_depth(texture: &ID3D12Resource) {
+    let raw = windows::core::Interface::as_raw(texture) as usize;
+    if mode() != Mode::All || DEPTH_LAST.swap(raw, Ordering::Relaxed) == raw {
+        return;
+    }
+    // SAFETY: a live resource.
+    let d = unsafe { texture.GetDesc() };
+    if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Width > 0xFFFF || d.Height > 0xFFFF {
+        return;
+    }
+    let packed = (d.Width as u32) << 16 | d.Height;
+    let area = |p: u32| (p >> 16) * (p & 0xFFFF);
+    let _ = DEPTH_MOST.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |was| (area(packed) > area(was)).then_some(packed));
+}
 
 /// What is drawn: nothing, the frame rate alone, or the whole box.
 #[derive(Clone, Copy, PartialEq)]
@@ -80,6 +108,8 @@ fn glyph(c: char) -> [u8; 7] {
         '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
         '.' => [0, 0, 0, 0, 0, 0b01100, 0b01100],
         '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
+        '>' => [0b10000, 0b01000, 0b00100, 0b00010, 0b00100, 0b01000, 0b10000],
+        '?' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
         '/' => [0b00001, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b10000],
         'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
         'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
@@ -101,6 +131,7 @@ fn glyph(c: char) -> [u8; 7] {
         'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
         'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
         'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
         _ => [0; 7],
     }
 }
@@ -116,14 +147,20 @@ const COLUMNS: usize = 26;
 /// The glyphs of the frame rate alone ("9999.9 FPS").
 const RATE_COLUMNS: usize = 10;
 
-/// The six lines of the whole box (see the module's notes), each exactly
-/// [`COLUMNS`] glyphs: for a frame rate in tenths, the machine's load if a
-/// look was taken, and the card's memory in bytes (budget, used) if the
-/// host answered. A line whose figures are not there yet is blank.
-fn lines(tenths: u32, stats: Option<crate::stats::Stats>, card: Option<(u64, u64)>) -> Vec<String> {
+/// The seven lines of the whole box (see the module's notes), each exactly
+/// [`COLUMNS`] glyphs: for a frame rate in tenths, the sizes rendered at (if
+/// one was seen) and shown, the machine's load if a look was taken, and the
+/// card's memory in bytes (budget, used) if the host answered. A line whose
+/// figures are not there yet is blank.
+fn lines(tenths: u32, res: (Option<(u32, u32)>, (u32, u32)), stats: Option<crate::stats::Stats>, card: Option<(u64, u64)>) -> Vec<String> {
     let gb = |mb: f64| mb / 1024.0;
-    let mut out = Vec::with_capacity(6);
+    let mut out = Vec::with_capacity(7);
     out.push(if tenths > 0 { format!("{}  {:.0} MS", text(tenths), 10_000.0 / f64::from(tenths)) } else { text(tenths) });
+    let (shown_w, shown_h) = res.1;
+    out.push(match res.0 {
+        Some((w, h)) => format!("RES {w}X{h} > {shown_w}X{shown_h}"),
+        None => format!("RES ? > {shown_w}X{shown_h}"),
+    });
     match stats {
         Some(s) => {
             out.push(format!("CPU {:.0}%  GAME {:.1} CORES", s.cpu_all, s.cores));
@@ -256,6 +293,8 @@ struct Panel {
     /// The text in `ring[at]`: the frame rate and the number of the look at
     /// the machine's load.
     shown: Option<(u32, u64)>,
+    /// The size rendered at, as last seen.
+    rendered: Option<(u32, u32)>,
     ring: Vec<Made>,
     at: usize,
 }
@@ -275,15 +314,15 @@ pub(crate) fn draw(host: &crate::host::Host, list: &ID3D12GraphicsCommandList, b
     let Some(bytes) = pixel_bytes(format).filter(|_| tenths != u32::MAX) else {
         return;
     };
-    // About a fortieth of the frame's height a glyph: 6 dots a pixel at
-    // 2160 lines, 3 at 1080.
-    let scale = (height / 360).clamp(2, 12);
+    // About a sixtieth of the frame's height a glyph: 3 dots a pixel at
+    // 2160 lines, 2 at 1440 and 1080.
+    let scale = (height / 600).clamp(2, 12);
     let stats = (mode == Mode::All).then(|| {
         crate::stats::start();
         crate::stats::now()
     });
     let look = stats.flatten();
-    let (columns, rows) = if mode == Mode::All { (COLUMNS, 6) } else { (RATE_COLUMNS, 1) };
+    let (columns, rows) = if mode == Mode::All { (COLUMNS, 7) } else { (RATE_COLUMNS, 1) };
     let mut panel = PANEL.lock().unwrap_or_else(|e| e.into_inner());
     let panel = panel.get_or_insert_with(Panel::default);
     let made_for = Some((format.0, scale, columns, rows));
@@ -298,7 +337,13 @@ pub(crate) fn draw(host: &crate::host::Host, list: &ID3D12GraphicsCommandList, b
     if panel.shown != Some(key) {
         let text = if mode == Mode::All {
             let card = host.video_memory().map(|m| (m[0], m[1]));
-            lines(tenths, look.map(|(_, s)| s), card).join("\n")
+            // The largest depth target of the last second, or the last seen.
+            let most = DEPTH_MOST.swap(0, Ordering::Relaxed);
+            DEPTH_LAST.store(0, Ordering::Relaxed);
+            if most != 0 {
+                panel.rendered = Some((most >> 16, most & 0xFFFF));
+            }
+            lines(tenths, (panel.rendered, (width, height)), look.map(|(_, s)| s), card).join("\n")
         } else {
             fit(&text(tenths), RATE_COLUMNS)
         };
@@ -405,20 +450,23 @@ mod tests {
         };
         // The longest figures there can be, the usual ones, and none.
         let texts = [
-            lines(99_999, Some(stats), Some((12_282 << 20, 11_900 << 20))),
-            lines(58, Some(crate::stats::Stats { gpu_all: None, gpu_ours: None, ..stats }), Some((10_048 << 20, 9_039 << 20))),
-            lines(0, None, None),
+            lines(99_999, (Some((7680, 4320)), (7680, 4320)), Some(stats), Some((12_282 << 20, 11_900 << 20))),
+            lines(58, (Some((1707, 960)), (2560, 1440)), Some(crate::stats::Stats { gpu_all: None, gpu_ours: None, ..stats }), Some((10_048 << 20, 9_039 << 20))),
+            lines(0, (None, (1920, 1080)), None, None),
         ];
         assert_eq!(texts[0][0].trim_end(), "9999.9 FPS  0 MS");
-        assert_eq!(texts[0][1].trim_end(), "CPU 100%  GAME 28.0 CORES");
-        assert_eq!(texts[0][5].trim_end(), "RAM 31.5 GB  FREE 12.1 GB");
+        assert_eq!(texts[0][1].trim_end(), "RES 7680X4320 > 7680X4320");
+        assert_eq!(texts[0][2].trim_end(), "CPU 100%  GAME 28.0 CORES");
+        assert_eq!(texts[0][6].trim_end(), "RAM 31.5 GB  FREE 12.1 GB");
         assert_eq!(texts[1][0].trim_end(), "5.8 FPS  172 MS");
-        assert_eq!(texts[1][2].trim_end(), "TOP THREAD 100%");
-        assert_eq!(texts[1][3].trim_end(), "GPU NOT KNOWN");
-        assert_eq!(texts[1][4].trim_end(), "VRAM 8.8/9.8 GB");
+        assert_eq!(texts[1][1].trim_end(), "RES 1707X960 > 2560X1440");
+        assert_eq!(texts[1][3].trim_end(), "TOP THREAD 100%");
+        assert_eq!(texts[1][4].trim_end(), "GPU NOT KNOWN");
+        assert_eq!(texts[1][5].trim_end(), "VRAM 8.8/9.8 GB");
         assert_eq!(texts[2][0].trim_end(), "0.0 FPS");
+        assert_eq!(texts[2][1].trim_end(), "RES ? > 1920X1080");
         for lines in &texts {
-            assert_eq!(lines.len(), 6);
+            assert_eq!(lines.len(), 7);
             for line in lines {
                 assert_eq!(line.chars().count(), COLUMNS, "{line:?}");
                 for c in line.chars().filter(|c| *c != ' ') {
@@ -426,9 +474,9 @@ mod tests {
                 }
             }
         }
-        // Six lines: nine dots a line, less the last gap, and the pad.
+        // Seven lines: nine dots a line, less the last gap, and the pad.
         let (w, h, lit) = bitmap(&texts[0].join("\n"), 3);
-        assert_eq!((w, h), ((COLUMNS as u32 * 6 - 1 + 4) * 3, (6 * 9 - 2 + 4) * 3));
+        assert_eq!((w, h), ((COLUMNS as u32 * 6 - 1 + 4) * 3, (7 * 9 - 2 + 4) * 3));
         assert_eq!(lit.len(), (w * h) as usize);
         // The frame rate alone keeps its length whatever the rate.
         assert_eq!(fit(&text(7), RATE_COLUMNS).len(), fit(&text(99_999), RATE_COLUMNS).len());
