@@ -1401,7 +1401,7 @@ impl State {
         }
         self.target_formats = formats;
         if self.depth != 0
-            && !self.targets.is_empty()
+            && self.targets.len() >= 3
             && let Some(v) = self.viewports.first()
         {
             crate::fpsbox::note_drawn(v.Width, v.Height);
@@ -1439,7 +1439,7 @@ impl State {
         self.viewports.clear();
         self.viewports.extend_from_slice(viewports);
         if self.depth != 0
-            && !self.targets.is_empty()
+            && self.targets.len() >= 3
             && let Some(v) = viewports.first()
         {
             crate::fpsbox::note_drawn(v.Width, v.Height);

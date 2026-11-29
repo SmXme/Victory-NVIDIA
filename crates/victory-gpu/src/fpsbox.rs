@@ -24,12 +24,13 @@
 //! thread; a card near 100 % holds it itself; neither busy is waiting (for
 //! memory to cross between the two, mostly). The load comes from
 //! `crate::stats`, the card's memory from the host. The size rendered at is
-//! the largest viewport drawn with a depth target and colour targets bound
-//! in the last second (the scene's, not a shadow map's: those have no
-//! colour). The viewport, not the target: a title that scales its
-//! resolution keeps targets of the largest size and draws into a part of
-//! them (the first count, of the targets, read 4K on a 4K output with a
-//! scale of 2/3). The size shown is the back buffer's.
+//! the largest viewport of the last second drawn with a depth target and
+//! three colour targets or more bound: the scene's G-buffer. Not a shadow
+//! map (no colour), nor a pass after the upscale (one colour target, at the
+//! output size: counting those read 4K > 4K with a scale of 2/3). The
+//! viewport, not the target: a title that scales its resolution may keep
+//! targets of the largest size and draw into a part of them. The size shown
+//! is the back buffer's.
 //!
 //! The text is drawn on the CPU with a font of its own (5 by 7 dots a
 //! glyph) into one of four buffers the card copies from, taken in turn: a
@@ -52,8 +53,8 @@ static TENTHS: AtomicU32 = AtomicU32::new(u32::MAX);
 /// width << 16 | height.
 static DRAWN_MOST: AtomicU32 = AtomicU32::new(0);
 
-/// Notes a viewport drawn with a depth target and colour targets bound: the
-/// size the scene is rendered at.
+/// Notes a viewport drawn with a depth target and three colour targets or
+/// more bound (a G-buffer): the size the scene is rendered at.
 pub(crate) fn note_drawn(width: f32, height: f32) {
     if mode() != Mode::All || !(1.0..65536.0).contains(&width) || !(1.0..65536.0).contains(&height) {
         return;
