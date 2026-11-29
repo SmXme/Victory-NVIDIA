@@ -129,14 +129,14 @@ pub(crate) fn last_op() -> u64 {
 }
 
 /// `VICTORY_PIXEL=x,y[;x,y...]` (with `VICTORY_DUMP_TARGETS`): a pixel
-/// history of the frames captured. Before each listed operation of a list
-/// that uses it, the pixels of the watched target (the first target of
-/// format `VICTORY_PIXEL_FORMAT`, 27 by default: the albedo of the
-/// G-buffer, as large as the pixels need) are copied out, and at the present
-/// written to `frame-<n>-pixel.txt`, by operation number of
-/// `frame-<n>-ops.txt`: the operation that turns a pixel black is the one
-/// after which it changes (the shore's ground colour, black from near:
-/// runs O52-O67).
+/// history of the frames captured. The colour targets the frame renders to
+/// that hold the pixels (up to 12, depth excluded; `VICTORY_PIXEL_FORMAT`
+/// keeps one format only) are watched: before each listed operation of a
+/// list that uses one, its pixels are copied out, and at the present
+/// written to `frame-<n>-pixel.txt`, target by target and list by list, by
+/// operation number of `frame-<n>-ops.txt`. The operation that draws a
+/// pixel is the one after which it changes in one target or another (the
+/// shore's ground colour, black from near: runs O52-O68).
 fn pixels() -> &'static [(u32, u32)] {
     static AT: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
     AT.get_or_init(|| {
@@ -152,33 +152,32 @@ fn pixels() -> &'static [(u32, u32)] {
     })
 }
 
-fn pixel_format() -> i32 {
-    static F: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-    *F.get_or_init(|| {
-        std::env::var("VICTORY_PIXEL_FORMAT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(27)
-    })
+fn pixel_format() -> Option<i32> {
+    static F: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var("VICTORY_PIXEL_FORMAT").ok().and_then(|v| v.trim().parse().ok()))
 }
 
-/// Samples a frame may take, each of every pixel (512 bytes apart, the
-/// placement alignment of a copy into a buffer).
-const PIXEL_SAMPLES: usize = 16384;
+/// Samples a frame may take, each of every pixel of one target (512 bytes
+/// apart, the placement alignment of a copy into a buffer).
+const PIXEL_SAMPLES: usize = 32768;
+const PIXEL_TARGETS: usize = 12;
 
 struct Pixel {
     frame: u64,
-    watched: Option<std::sync::Arc<crate::resource::HostTexture>>,
+    watched: Vec<std::sync::Arc<crate::resource::HostTexture>>,
     buffer: Option<ID3D12Resource>,
-    /// Per sample: the operation number and the list.
-    samples: Vec<(u64, usize)>,
+    /// Per sample: the operation number, the list and the watched target.
+    samples: Vec<(u64, usize, usize)>,
 }
 
-// SAFETY: the buffer and texture are free-threaded D3D12 objects.
+// SAFETY: the buffer and textures are free-threaded D3D12 objects.
 unsafe impl Send for Pixel {}
 
 static PIXEL: std::sync::Mutex<Pixel> =
-    std::sync::Mutex::new(Pixel { frame: 0, watched: None, buffer: None, samples: Vec::new() });
+    std::sync::Mutex::new(Pixel { frame: 0, watched: Vec::new(), buffer: None, samples: Vec::new() });
 
-/// Notes a target of the frame being captured: the first of the watched
-/// format large enough becomes the watched one.
+/// Notes a target of the frame being captured: a colour one that holds the
+/// pixels is watched.
 fn pixel_target(copy: &std::sync::Arc<crate::resource::HostTexture>) {
     let at = pixels();
     if at.is_empty() {
@@ -188,35 +187,38 @@ fn pixel_target(copy: &std::sync::Arc<crate::resource::HostTexture>) {
     let mut p = PIXEL.lock().unwrap_or_else(|e| e.into_inner());
     if p.frame != frame {
         p.frame = frame;
-        p.watched = None;
+        p.watched.clear();
         p.samples.clear();
     }
-    if p.watched.is_some() {
+    if p.watched.len() >= PIXEL_TARGETS || p.watched.iter().any(|w| std::sync::Arc::ptr_eq(w, copy)) {
         return;
     }
     // SAFETY: a live resource.
     let d = unsafe { copy.texture.GetDesc() };
-    if d.Format.0 == pixel_format()
+    let depth = d.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 != 0;
+    if !depth
+        && pixel_format().is_none_or(|f| f == d.Format.0)
+        && d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
         && d.SampleDesc.Count == 1
         && at.iter().all(|&(x, y)| u64::from(x) < d.Width && y < d.Height)
     {
-        tracing::info!(frame, width = d.Width, height = d.Height, format = d.Format.0, "pixel history: watching a target");
-        p.watched = Some(copy.clone());
+        tracing::info!(frame, width = d.Width, height = d.Height, format = d.Format.0, index = p.watched.len(), "pixel history: watching a target");
+        p.watched.push(copy.clone());
     }
 }
 
-/// The watched target of the frame being captured, if any.
-pub(crate) fn pixel_watched() -> Option<std::sync::Arc<crate::resource::HostTexture>> {
+/// The watched targets of the frame being captured.
+pub(crate) fn pixel_watched() -> Vec<std::sync::Arc<crate::resource::HostTexture>> {
     if pixels().is_empty() {
-        return None;
+        return Vec::new();
     }
     let p = PIXEL.lock().unwrap_or_else(|e| e.into_inner());
-    (p.frame == crate::queue::presented() + 1).then(|| p.watched.clone()).flatten()
+    if p.frame == crate::queue::presented() + 1 { p.watched.clone() } else { Vec::new() }
 }
 
-/// Takes a sample for operation `n` of list `list`: the buffer, the offset
-/// of its first pixel, and the pixels.
-pub(crate) fn pixel_sample(n: u64, list: usize) -> Option<(ID3D12Resource, u64, &'static [(u32, u32)])> {
+/// Takes a sample of watched target `t` for operation `n` of list `list`:
+/// the buffer, the offset of its first pixel, and the pixels.
+pub(crate) fn pixel_sample(n: u64, list: usize, t: usize) -> Option<(ID3D12Resource, u64, &'static [(u32, u32)])> {
     let at = pixels();
     let mut p = PIXEL.lock().unwrap_or_else(|e| e.into_inner());
     if p.samples.len() >= PIXEL_SAMPLES {
@@ -245,11 +247,13 @@ pub(crate) fn pixel_sample(n: u64, list: usize) -> Option<(ID3D12Resource, u64, 
         p.buffer = buffer;
     }
     let k = p.samples.len();
-    p.samples.push((n, list));
+    p.samples.push((n, list, t));
     Some((p.buffer.clone()?, (k * 8 * 512) as u64, at))
 }
 
-/// At the present of frame `frame`: writes the pixel history.
+/// At the present of frame `frame`: writes the pixel history, target by
+/// target and list by list (lists are recorded side by side; within one
+/// the operations run in order), the lines where a pixel changed.
 fn dump_pixels(frame: u64) {
     use std::io::Write;
     let at = pixels();
@@ -259,15 +263,15 @@ fn dump_pixels(frame: u64) {
     let p = PIXEL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(folder) = folder() else { return };
     let Ok(mut f) = std::fs::File::create(folder.join(format!("frame-{frame}-pixel.txt"))) else { return };
-    let _ = writeln!(f, "pixels {at:?}, format {}, frame {} (asked {frame}), {} samples", pixel_format(), p.frame, p.samples.len());
-    let (Some(buffer), Some(watched)) = (&p.buffer, &p.watched) else {
-        let _ = writeln!(f, "no watched target or no samples");
+    let _ = writeln!(f, "pixels {at:?}, frame {} (asked {frame}), {} samples, {} targets", p.frame, p.samples.len(), p.watched.len());
+    let Some(buffer) = &p.buffer else {
+        let _ = writeln!(f, "no samples");
         return;
     };
     if p.frame != frame {
         return;
     }
-    let _ = writeln!(f, "watched {:#x}; lines: op (of the ops file) list, then the pixels' RGBA before that op; * where any changed", windows::core::Interface::as_raw(&watched.texture) as usize);
+    let _ = writeln!(f, "lines: op (of the ops file), then each pixel's first 8 bytes before that op, in hex; only where one changed in the list, and each list's last");
     let mut data = std::ptr::null_mut();
     // SAFETY: every submission was waited for; the mapping spans the samples.
     unsafe {
@@ -275,15 +279,35 @@ fn dump_pixels(frame: u64) {
             return;
         }
         let bytes = std::slice::from_raw_parts(data.cast::<u8>(), p.samples.len() * 8 * 512);
-        let mut before: Vec<[u8; 4]> = Vec::new();
-        for (k, &(n, list)) in p.samples.iter().enumerate() {
-            let now: Vec<[u8; 4]> = (0..at.len())
-                .map(|i| bytes[(k * 8 + i) * 512..][..4].try_into().unwrap_or([0; 4]))
-                .collect();
-            let mark = if now != before { "*" } else { " " };
-            let text: Vec<String> = now.iter().map(|c| format!("{:3} {:3} {:3} {:3}", c[0], c[1], c[2], c[3])).collect();
-            let _ = writeln!(f, "{mark} op {n:6} list {list:#x} | {}", text.join(" | "));
-            before = now;
+        for (t, w) in p.watched.iter().enumerate() {
+            let d = w.texture.GetDesc();
+            let _ = writeln!(f, "\n== target {t} {:#x} {}x{} f{}", windows::core::Interface::as_raw(&w.texture) as usize, d.Width, d.Height, d.Format.0);
+            let mut lists: Vec<usize> = Vec::new();
+            for &(_, list, tt) in &p.samples {
+                if tt == t && !lists.contains(&list) {
+                    lists.push(list);
+                }
+            }
+            for list in lists {
+                let _ = writeln!(f, "  list {list:#x}");
+                let mine: Vec<(usize, u64)> = p
+                    .samples
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.1 == list && s.2 == t)
+                    .map(|(k, s)| (k, s.0))
+                    .collect();
+                let mut before: Option<Vec<String>> = None;
+                for (i, &(k, n)) in mine.iter().enumerate() {
+                    let now: Vec<String> = (0..at.len())
+                        .map(|j| bytes[(k * 8 + j) * 512..][..8].iter().map(|b| format!("{b:02x}")).collect())
+                        .collect();
+                    if before.as_ref() != Some(&now) || i + 1 == mine.len() {
+                        let _ = writeln!(f, "    op {n:6} | {}", now.join(" "));
+                    }
+                    before = Some(now);
+                }
+            }
         }
         buffer.Unmap(0, None);
     }
