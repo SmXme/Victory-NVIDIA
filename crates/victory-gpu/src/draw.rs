@@ -3604,6 +3604,12 @@ impl State {
         let mut text = format!("{kind} {}", p.name);
         // What it draws into (a dispatch writes through its views below).
         if !compute {
+            // Noted for the dump here too: the targets were bound when this
+            // list was set up, which can be before the captured frame began
+            // (run O55: the G-buffer drawn into 283 times, not dumped).
+            for &t in self.targets.iter().chain(std::iter::once(&self.depth)) {
+                crate::capture::note_target(t as This);
+            }
             let described = |t: usize| {
                 crate::resource::host_made(t as This).map(|r| {
                     // SAFETY: a live resource.
