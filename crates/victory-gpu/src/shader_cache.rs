@@ -66,7 +66,6 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_MISS",
             // LOCAL: colours and image stores with NaN made 0.
             "VICTORY_NAN_SCRUB",
-            "VICTORY_NAN_SCRUB_ONE",
             // LOCAL (fxceless #1216): constant buffer slots marked.
             "VICTORY_CONSTANT_MARKS",
             "VICTORY_WAVE_WIDE",
@@ -176,6 +175,14 @@ fn list_marks(name: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<Vec<u8
         marks.extend_from_slice(b"pairs=");
         marks.extend_from_slice(var("VICTORY_WAVE_PAIRS_FP32").unwrap_or_default().as_bytes());
         marks.push(b';');
+    }
+    // LOCAL: `VICTORY_NAN_SCRUB_ONE` names programs by prefixes (a search
+    // halves the programs a frame runs from one run to the next): only
+    // those are translated again.
+    if var("VICTORY_NAN_SCRUB_ONE").is_some_and(|v| {
+        v.to_ascii_lowercase().split(',').map(str::trim).any(|h| !h.is_empty() && name.starts_with(h))
+    }) {
+        marks.extend_from_slice(b"nan scrub one;");
     }
     (!marks.is_empty()).then_some(marks)
 }

@@ -89,3 +89,4 @@ pipeline-dumps/
 shader-save/
 captures/
 bisect-sable.txt
+nan-bisect.txt
