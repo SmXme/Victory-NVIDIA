@@ -129,6 +129,9 @@ pub(crate) fn nan_scrub_to() -> Option<u32> {
     *TO.get_or_init(|| match std::env::var_os("VICTORY_NAN_SCRUB") {
         Some(v) if v == "1" => Some(0),
         Some(v) if v == "2" => Some(0x3f80_0000),
+        // `3`: a NaN 0, an infinity the largest half of its sign
+        // (`scrub_nan`); the value here is the NaN's.
+        Some(v) if v == "3" => Some(0),
         _ => None,
     })
 }
@@ -13462,7 +13465,11 @@ impl<'a> Lower<'a> {
         let inf = self.s.m.f32(0x7f80_0000);
         let bad = self.s.m.cmp(c, pred::UGE, a, inf);
         let one = super::nan_scrub_one();
-        if one && std::env::var_os("VICTORY_NAN_SCRUB_ONE_AS").is_some_and(|v| v == "finite") {
+        // (Run O87: the terrain's near layers, 7684dd778f02c82f, write an
+        // infinity the console's unorm targets saturate to 1; made 0 here
+        // it turned the near shore black.)
+        let finite = std::env::var_os("VICTORY_NAN_SCRUB").is_some_and(|v| v == "3");
+        if finite || one && std::env::var_os("VICTORY_NAN_SCRUB_ONE_AS").is_some_and(|v| v == "finite") {
             // A NaN 0 (what a unorm target takes it as), an infinity the
             // largest half of its sign (what a unorm target saturates it
             // to, and a half target keeps finite).
