@@ -117,8 +117,20 @@ pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
 /// takes all lanes).
 /// LOCAL: `VICTORY_NAN_SCRUB=1` (off by default): see `Lower::scrub_nan`.
 pub(crate) fn nan_scrub() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NAN_SCRUB").is_some_and(|v| v == "1"))
+    nan_scrub_to().is_some()
+}
+
+/// What `VICTORY_NAN_SCRUB` puts in place of a NaN or an infinity: 0 with
+/// `1`; with `2` (diagnostics) 1.0, so that a colour a shader computes as
+/// NaN shows white instead of black (the shore's ground colour, black from
+/// near: is the terrain program's colour a NaN? run O70).
+pub(crate) fn nan_scrub_to() -> Option<u32> {
+    static TO: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *TO.get_or_init(|| match std::env::var_os("VICTORY_NAN_SCRUB") {
+        Some(v) if v == "1" => Some(0),
+        Some(v) if v == "2" => Some(0x3f80_0000),
+        _ => None,
+    })
 }
 
 fn counted_in_threads(parts: &Parts) -> bool {
@@ -13449,7 +13461,7 @@ impl<'a> Lower<'a> {
         let a = self.unary(6, f);
         let inf = self.s.m.f32(0x7f80_0000);
         let bad = self.s.m.cmp(c, pred::UGE, a, inf);
-        let zero = self.s.m.f32(0);
+        let zero = self.s.m.f32(nan_scrub_to().unwrap_or(0));
         self.s.m.select(c, bad, zero, f)
     }
 
