@@ -12,7 +12,15 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 pub(crate) fn folder() -> Option<&'static PathBuf> {
     static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOLDER
-        .get_or_init(|| std::env::var_os("VICTORY_CAPTURE").map(PathBuf::from))
+        .get_or_init(|| {
+            let dir = PathBuf::from(std::env::var_os("VICTORY_CAPTURE")?);
+            // The folder is made if it is not there (run O51: every frame
+            // "not saved", the path not found).
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                tracing::warn!(error = %e, path = %dir.display(), "capture folder not made");
+            }
+            Some(dir)
+        })
         .as_ref()
 }
 
