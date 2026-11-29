@@ -88,3 +88,4 @@ victory-*.log
 pipeline-dumps/
 shader-save/
 captures/
+bisect-sable.txt
