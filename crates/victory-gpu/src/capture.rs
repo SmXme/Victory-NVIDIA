@@ -113,6 +113,179 @@ pub(crate) fn op(list: usize, what: impl FnOnce() -> String) {
     if let Some((_, n, f)) = file.as_mut() {
         *n += 1;
         let _ = writeln!(f, "{n} list {list:#x} {what}");
+        LAST_OP.set(*n);
+    }
+}
+
+thread_local! {
+    /// The number [`op`] gave the last line this thread wrote (0: none
+    /// since [`last_op`] took it).
+    static LAST_OP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of the line [`op`] just wrote on this thread, if any.
+pub(crate) fn last_op() -> u64 {
+    LAST_OP.replace(0)
+}
+
+/// `VICTORY_PIXEL=x,y[;x,y...]` (with `VICTORY_DUMP_TARGETS`): a pixel
+/// history of the frames captured. Before each listed operation of a list
+/// that uses it, the pixels of the watched target (the first target of
+/// format `VICTORY_PIXEL_FORMAT`, 27 by default: the albedo of the
+/// G-buffer, as large as the pixels need) are copied out, and at the present
+/// written to `frame-<n>-pixel.txt`, by operation number of
+/// `frame-<n>-ops.txt`: the operation that turns a pixel black is the one
+/// after which it changes (the shore's ground colour, black from near:
+/// runs O52-O67).
+fn pixels() -> &'static [(u32, u32)] {
+    static AT: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+    AT.get_or_init(|| {
+        std::env::var("VICTORY_PIXEL")
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|p| {
+                let (x, y) = p.trim().split_once(',')?;
+                Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+            })
+            .take(8)
+            .collect()
+    })
+}
+
+fn pixel_format() -> i32 {
+    static F: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("VICTORY_PIXEL_FORMAT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(27)
+    })
+}
+
+/// Samples a frame may take, each of every pixel (512 bytes apart, the
+/// placement alignment of a copy into a buffer).
+const PIXEL_SAMPLES: usize = 16384;
+
+struct Pixel {
+    frame: u64,
+    watched: Option<std::sync::Arc<crate::resource::HostTexture>>,
+    buffer: Option<ID3D12Resource>,
+    /// Per sample: the operation number and the list.
+    samples: Vec<(u64, usize)>,
+}
+
+// SAFETY: the buffer and texture are free-threaded D3D12 objects.
+unsafe impl Send for Pixel {}
+
+static PIXEL: std::sync::Mutex<Pixel> =
+    std::sync::Mutex::new(Pixel { frame: 0, watched: None, buffer: None, samples: Vec::new() });
+
+/// Notes a target of the frame being captured: the first of the watched
+/// format large enough becomes the watched one.
+fn pixel_target(copy: &std::sync::Arc<crate::resource::HostTexture>) {
+    let at = pixels();
+    if at.is_empty() {
+        return;
+    }
+    let frame = crate::queue::presented() + 1;
+    let mut p = PIXEL.lock().unwrap_or_else(|e| e.into_inner());
+    if p.frame != frame {
+        p.frame = frame;
+        p.watched = None;
+        p.samples.clear();
+    }
+    if p.watched.is_some() {
+        return;
+    }
+    // SAFETY: a live resource.
+    let d = unsafe { copy.texture.GetDesc() };
+    if d.Format.0 == pixel_format()
+        && d.SampleDesc.Count == 1
+        && at.iter().all(|&(x, y)| u64::from(x) < d.Width && y < d.Height)
+    {
+        tracing::info!(frame, width = d.Width, height = d.Height, format = d.Format.0, "pixel history: watching a target");
+        p.watched = Some(copy.clone());
+    }
+}
+
+/// The watched target of the frame being captured, if any.
+pub(crate) fn pixel_watched() -> Option<std::sync::Arc<crate::resource::HostTexture>> {
+    if pixels().is_empty() {
+        return None;
+    }
+    let p = PIXEL.lock().unwrap_or_else(|e| e.into_inner());
+    (p.frame == crate::queue::presented() + 1).then(|| p.watched.clone()).flatten()
+}
+
+/// Takes a sample for operation `n` of list `list`: the buffer, the offset
+/// of its first pixel, and the pixels.
+pub(crate) fn pixel_sample(n: u64, list: usize) -> Option<(ID3D12Resource, u64, &'static [(u32, u32)])> {
+    let at = pixels();
+    let mut p = PIXEL.lock().unwrap_or_else(|e| e.into_inner());
+    if p.samples.len() >= PIXEL_SAMPLES {
+        return None;
+    }
+    if p.buffer.is_none() {
+        let host = crate::host::host()?;
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: (PIXEL_SAMPLES * 8 * 512) as u64,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: plain creation.
+        unsafe {
+            host.device
+                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer)
+                .ok()?;
+        }
+        p.buffer = buffer;
+    }
+    let k = p.samples.len();
+    p.samples.push((n, list));
+    Some((p.buffer.clone()?, (k * 8 * 512) as u64, at))
+}
+
+/// At the present of frame `frame`: writes the pixel history.
+fn dump_pixels(frame: u64) {
+    use std::io::Write;
+    let at = pixels();
+    if at.is_empty() {
+        return;
+    }
+    let p = PIXEL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(folder) = folder() else { return };
+    let Ok(mut f) = std::fs::File::create(folder.join(format!("frame-{frame}-pixel.txt"))) else { return };
+    let _ = writeln!(f, "pixels {at:?}, format {}, frame {} (asked {frame}), {} samples", pixel_format(), p.frame, p.samples.len());
+    let (Some(buffer), Some(watched)) = (&p.buffer, &p.watched) else {
+        let _ = writeln!(f, "no watched target or no samples");
+        return;
+    };
+    if p.frame != frame {
+        return;
+    }
+    let _ = writeln!(f, "watched {:#x}; lines: op (of the ops file) list, then the pixels' RGBA before that op; * where any changed", windows::core::Interface::as_raw(&watched.texture) as usize);
+    let mut data = std::ptr::null_mut();
+    // SAFETY: every submission was waited for; the mapping spans the samples.
+    unsafe {
+        if buffer.Map(0, None, Some(&mut data)).is_err() {
+            return;
+        }
+        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), p.samples.len() * 8 * 512);
+        let mut before: Vec<[u8; 4]> = Vec::new();
+        for (k, &(n, list)) in p.samples.iter().enumerate() {
+            let now: Vec<[u8; 4]> = (0..at.len())
+                .map(|i| bytes[(k * 8 + i) * 512..][..4].try_into().unwrap_or([0; 4]))
+                .collect();
+            let mark = if now != before { "*" } else { " " };
+            let text: Vec<String> = now.iter().map(|c| format!("{:3} {:3} {:3} {:3}", c[0], c[1], c[2], c[3])).collect();
+            let _ = writeln!(f, "{mark} op {n:6} list {list:#x} | {}", text.join(" | "));
+            before = now;
+        }
+        buffer.Unmap(0, None);
     }
 }
 
@@ -400,6 +573,7 @@ pub(crate) fn note_target(resource: crate::object::This) {
     if !targets.iter().any(|&(r, _)| r == resource as usize)
         && let Some(copy) = crate::resource::host_copy(resource)
     {
+        pixel_target(&copy);
         targets.push((resource as usize, copy));
     }
 }
@@ -421,6 +595,7 @@ pub(crate) fn dump_targets(frame: u64) {
         dump_one(host, texture, state, frame, i, *resource as crate::object::This, &d);
     }
     dump_sampled(host, frame);
+    dump_pixels(frame);
 }
 
 /// With `VICTORY_DUMP_TARGETS` and `VICTORY_LIST_SLOTS`: host copies of

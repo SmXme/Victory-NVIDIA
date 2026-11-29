@@ -7497,6 +7497,7 @@ impl HostList {
     fn note(&self, what: impl FnOnce() -> String, range: Option<(u64, u64)>) {
         if !dred_on() {
             crate::capture::op(std::ptr::from_ref(self) as usize, what);
+            self.sample_pixels();
             return;
         }
         {
@@ -7520,6 +7521,55 @@ impl HostList {
                 .push((what, range));
             crate::copystat::add(crate::copystat::C::NoteNs, started.elapsed().as_nanos() as u64);
         }
+        self.sample_pixels();
+    }
+
+    /// `VICTORY_PIXEL` (`crate::capture::pixel_sample`): before the
+    /// operation just noted, if this list uses the watched target, copies
+    /// its pixels out, from the copy-source state and back to the one the
+    /// list left it in.
+    #[cfg(feature = "diagnostics")]
+    fn sample_pixels(&self) {
+        let n = crate::capture::last_op();
+        if n == 0 {
+            return;
+        }
+        let Some(copy) = crate::capture::pixel_watched() else { return };
+        let last = {
+            let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+            states.get(&(std::sync::Arc::as_ptr(&copy) as usize)).map(|e| e.1)
+        };
+        let Some(last) = last else { return };
+        let Some((buffer, offset, at)) = crate::capture::pixel_sample(n, std::ptr::from_ref(self) as usize) else {
+            return;
+        };
+        const COPY_SOURCE: u32 = 0x800;
+        self.settle(&copy, COPY_SOURCE);
+        // SAFETY: a live texture.
+        let format = unsafe { copy.texture.GetDesc() }.Format;
+        for (i, &(x, y)) in at.iter().enumerate() {
+            let to = D3D12_TEXTURE_COPY_LOCATION {
+                // SAFETY: a borrowed pointer the location never releases.
+                pResource: unsafe { std::mem::transmute_copy(&buffer) },
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: offset + i as u64 * 512,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: 1, Height: 1, Depth: 1, RowPitch: 256 },
+                    },
+                },
+            };
+            let from = D3D12_TEXTURE_COPY_LOCATION {
+                // SAFETY: as above.
+                pResource: unsafe { std::mem::transmute_copy(&copy.texture) },
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let area = D3D12_BOX { left: x, top: y, front: 0, right: x + 1, bottom: y + 1, back: 1 };
+            // SAFETY: an open list; live resources in the copy states.
+            unsafe { self.list.CopyTextureRegion(&to, 0, 0, 0, &from, Some(&area)) };
+        }
+        self.settle(&copy, last);
     }
 
     /// Whether nothing recorded since the list was opened does any work:
