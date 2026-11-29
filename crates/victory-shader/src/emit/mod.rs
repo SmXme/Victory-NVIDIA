@@ -505,6 +505,20 @@ thread_local! {
     static PROGRAM_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+/// LOCAL: `VICTORY_NAN_SCRUB_ONE=<prefix>,<prefix>`: programs whose name starts
+/// with one of them put 1.0 in place of a NaN or an infinity where
+/// `VICTORY_NAN_SCRUB=1` puts 0 (`lower::nan_scrub_to`): to find the
+/// program whose scrubbed output turns the terrain's near ground black (run
+/// O70: with 1.0 everywhere its colour is right).
+pub(crate) fn nan_scrub_one() -> bool {
+    let Some(list) = std::env::var_os("VICTORY_NAN_SCRUB_ONE") else { return false };
+    let list = list.to_string_lossy().to_ascii_lowercase();
+    PROGRAM_NAME.with_borrow(|name| {
+        name.as_deref()
+            .is_some_and(|name| list.split(',').map(str::trim).any(|h| !h.is_empty() && name.starts_with(h)))
+    })
+}
+
 /// LOCAL: `VICTORY_WAVE_WIDE_ONLY=<hash>,<hash>`: the wave-wide form (`VICTORY_WAVE_WIDE=1`)
 /// for those programs only (the two water programs, 5dc3b25986622949 and 6f225b641c5b0708,
 /// which NVIDIA refuses at 64 lanes), without the risk the comment at `wide_option` names

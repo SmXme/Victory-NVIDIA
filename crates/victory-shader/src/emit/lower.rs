@@ -13461,7 +13461,8 @@ impl<'a> Lower<'a> {
         let a = self.unary(6, f);
         let inf = self.s.m.f32(0x7f80_0000);
         let bad = self.s.m.cmp(c, pred::UGE, a, inf);
-        let zero = self.s.m.f32(nan_scrub_to().unwrap_or(0));
+        let to = if super::nan_scrub_one() { 0x3f80_0000 } else { nan_scrub_to().unwrap_or(0) };
+        let zero = self.s.m.f32(to);
         self.s.m.select(c, bad, zero, f)
     }
 
