@@ -420,6 +420,158 @@ pub(crate) fn dump_targets(frame: u64) {
         let state = copy.state.load(Relaxed);
         dump_one(host, texture, state, frame, i, *resource as crate::object::This, &d);
     }
+    dump_sampled(host, frame);
+}
+
+/// With `VICTORY_DUMP_TARGETS` and `VICTORY_LIST_SLOTS`: host copies of
+/// placed textures that listed draws of a captured frame sample, by slot,
+/// read back level by level at that frame's present (the shore's ground
+/// colour, black from near: is the host copy's finest level empty while
+/// the title's memory is full? runs O52-O65).
+static SAMPLED: std::sync::Mutex<Vec<(u32, std::sync::Arc<crate::resource::HostTexture>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Notes the host copy a listed draw's slot `slot` samples.
+pub(crate) fn note_sampled(slot: u32, copy: std::sync::Arc<crate::resource::HostTexture>) {
+    if !dump_on() || !listed(crate::queue::presented() + 1) {
+        return;
+    }
+    let mut sampled = SAMPLED.lock().unwrap_or_else(|e| e.into_inner());
+    if sampled.len() < 64 && !sampled.iter().any(|(s, c)| *s == slot && std::sync::Arc::ptr_eq(c, &copy)) {
+        sampled.push((slot, copy));
+    }
+}
+
+/// At the present of frame `frame`: reads back the noted host copies, logs
+/// per level the share of its blocks' bytes that are not zero and the
+/// average colour of its texels, and saves the BC1-3 levels decoded as
+/// `frame-<n>-slot<slot>-L<level>-<w>x<h>-f<format>.png`.
+fn dump_sampled(host: &crate::host::Host, frame: u64) {
+    use std::fmt::Write;
+    use std::sync::atomic::Ordering::Relaxed;
+    let sampled = std::mem::take(&mut *SAMPLED.lock().unwrap_or_else(|e| e.into_inner()));
+    for (slot, copy) in &sampled {
+        let texture = &copy.texture;
+        // SAFETY: a live resource.
+        let d = unsafe { texture.GetDesc() };
+        if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.SampleDesc.Count > 1 {
+            continue;
+        }
+        let Ok(list) = host.new_list() else { return };
+        let state = D3D12_RESOURCE_STATES(crate::host::legal_state(texture, copy.state.load(Relaxed)) as i32);
+        let source = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        // SAFETY: an open list of ours and a live texture; level `l` of the
+        // first slice is subresource `l`.
+        let reads: Vec<_> = unsafe {
+            if state != source {
+                list.list.ResourceBarrier(&[crate::host::transition(texture, state, source)]);
+            }
+            let reads = (0..u32::from(d.MipLevels))
+                .map(|l| read_back_of(&host.device, &list.list, texture, l))
+                .collect();
+            if state != source {
+                list.list.ResourceBarrier(&[crate::host::transition(texture, source, state)]);
+            }
+            reads
+        };
+        list.close();
+        host.execute(&[&list]);
+        let mut text = format!(
+            "slot {slot} host copy {:#x} {}x{} f{} levels {} state {:#x}:",
+            windows::core::Interface::as_raw(texture) as usize,
+            d.Width,
+            d.Height,
+            d.Format.0,
+            d.MipLevels,
+            state.0
+        );
+        for (level, read) in reads.iter().enumerate() {
+            let Some((buffer, footprint)) = read else {
+                let _ = write!(text, " L{level} not read");
+                continue;
+            };
+            let f = footprint.Footprint;
+            // Bytes a 4x4 block takes, and where its colour endpoints are.
+            let (block, colour) = match f.Format.0 {
+                70..=72 => (8, Some(0)),
+                79..=81 => (8, None),
+                73..=78 => (16, Some(8)),
+                82..=84 | 94..=99 => (16, None),
+                _ => (0, None),
+            };
+            let pitch = f.RowPitch as usize;
+            let (row, rows) = if block > 0 {
+                ((f.Width as usize).div_ceil(4) * block, (f.Height as usize).div_ceil(4))
+            } else {
+                (pitch, f.Height as usize)
+            };
+            let mut data = std::ptr::null_mut();
+            // SAFETY: the copy finished; the mapping spans the footprint's rows.
+            unsafe {
+                if rows == 0 || buffer.Map(0, None, Some(&mut data)).is_err() {
+                    let _ = write!(text, " L{level} not mapped");
+                    continue;
+                }
+                let bytes = std::slice::from_raw_parts(data.cast::<u8>(), pitch * (rows - 1) + row);
+                let mut set = 0usize;
+                for y in 0..rows {
+                    set += bytes[y * pitch..][..row].iter().filter(|&&b| b != 0).count();
+                }
+                let _ = write!(
+                    text,
+                    " L{level} {}x{} set {:.0}%",
+                    f.Width,
+                    f.Height,
+                    100.0 * set as f64 / (row * rows).max(1) as f64
+                );
+                if let Some(at) = colour {
+                    let (w, h) = (f.Width as usize, f.Height as usize);
+                    let mut rgba = vec![0u8; w * h * 4];
+                    let mut sum = [0u64; 3];
+                    for by in 0..rows {
+                        for bx in 0..row / block {
+                            let texels = bc1_colours(&bytes[by * pitch + bx * block + at..][..8]);
+                            for (i, t) in texels.iter().enumerate() {
+                                let (x, y) = (bx * 4 + i % 4, by * 4 + i / 4);
+                                if x < w && y < h {
+                                    rgba[(y * w + x) * 4..][..4].copy_from_slice(&[t[0], t[1], t[2], 255]);
+                                    for c in 0..3 {
+                                        sum[c] += u64::from(t[c]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let n = (w * h).max(1) as u64;
+                    let _ = write!(text, " rgb ({},{},{})", sum[0] / n, sum[1] / n, sum[2] / n);
+                    if w >= 2 && h >= 2 {
+                        let name = format!("frame-{frame}-slot{slot}-L{level}-{w}x{h}-f{}", f.Format.0);
+                        save_as(&name, w as u32, h as u32, w * 4, false, &rgba);
+                    }
+                }
+                buffer.Unmap(0, None);
+            }
+        }
+        tracing::info!("{text}");
+    }
+}
+
+/// The 16 texels of a BC1 colour block (`b`, 8 bytes), row by row.
+fn bc1_colours(b: &[u8]) -> [[u8; 3]; 16] {
+    let c = [u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]])];
+    let rgb = |c: u16| {
+        let (r, g, b) = (u32::from(c >> 11), u32::from((c >> 5) & 63), u32::from(c & 31));
+        [r * 255 / 31, g * 255 / 63, b * 255 / 31]
+    };
+    let (a, z) = (rgb(c[0]), rgb(c[1]));
+    let mix = |p: u32, q: u32, n: u32| [0, 1, 2].map(|i| ((a[i] * p + z[i] * q) / n) as u8);
+    let palette = if c[0] > c[1] {
+        [mix(1, 0, 1), mix(0, 1, 1), mix(2, 1, 3), mix(1, 2, 3)]
+    } else {
+        [mix(1, 0, 1), mix(0, 1, 1), mix(1, 1, 2), [0; 3]]
+    };
+    let bits = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+    std::array::from_fn(|i| palette[(bits >> (2 * i) & 3) as usize])
 }
 
 fn dump_one(

@@ -3357,6 +3357,15 @@ impl HostHeap {
         self.kept.get(index as usize)?.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// The host resource slot `index` holds, as an address (0: none), to
+    /// tell whether it is a texture's current host copy (diagnostics).
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn held_raw(&self, index: u32) -> usize {
+        use windows::core::Interface;
+        let Some(slot) = self.kept.get(index as usize) else { return 0 };
+        slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |r| r.as_raw() as usize)
+    }
+
     /// Makes slot `index` (a dynamic one) a raw buffer view of `len` bytes
     /// of `buffer` from byte `offset` (a multiple of 16): a root SRV with a
     /// size, whose reads past it return zeros instead of reaching whatever
@@ -3883,7 +3892,7 @@ impl HostHeap {
             return Some("null".into());
         }
         let view = view_at(key as u32, (key >> 32) as u32)?;
-        let mut text: String = format!("{view:?}").chars().take(120).collect();
+        let mut text: String = format!("{view:?}").chars().take(200).collect();
         if let Some((address, len)) = buffer_range(&view) {
             let host = crate::shadow::find(address, len.max(1)).map(|s| s.gpu(address));
             text.push_str(&format!(" title {address:#x}+{len:#x} host {host:#x?}"));

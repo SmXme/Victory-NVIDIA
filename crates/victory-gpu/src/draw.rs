@@ -3846,7 +3846,7 @@ impl State {
             .and_then(|h| h.describe_slot(index))
             .unwrap_or_else(|| "none".into())
             .chars()
-            .take(90)
+            .take(240)
             .collect();
         let queue = match heap.host() {
             Some(h) => h.texture_slot_state(index, crate::frame::current()),
@@ -3855,7 +3855,7 @@ impl State {
         format!(
             "\n    ~slot from={from}+{at:#x} slot={index} title=[{}] host=[{host}] queue=[{queue}]{}",
             view_state(title.as_ref()),
-            levels_text(index, title.as_ref())
+            levels_text(index, title.as_ref(), heap.host().map_or(0, |h| h.held_raw(index)))
         )
     }
 
@@ -5393,7 +5393,7 @@ fn texture_state(this: This) -> String {
 /// a near surface samples are empty in the title's memory or only in the
 /// host copy (the shore's ground colour, black from near: runs O52-O64).
 #[cfg(feature = "diagnostics")]
-fn levels_text(index: u32, view: Option<&View>) -> String {
+fn levels_text(index: u32, view: Option<&View>, held: usize) -> String {
     use std::fmt::Write;
     static SEEN: std::sync::Mutex<(u64, Vec<u32>)> = std::sync::Mutex::new((0, Vec::new()));
     let Some(View::Placed(false, r, d)) = view else {
@@ -5452,9 +5452,39 @@ fn levels_text(index: u32, view: Option<&View>) -> String {
     if tail < mips.len() {
         range(tail, 0, layout.alignment.min(layout.slice_size), &mut text);
     }
-    let host = crate::resource::texture_at_made(address, r)
-        .map_or_else(|| "staged=no resource".into(), |this| crate::texture::staged_levels(this as This));
+    let this = crate::resource::texture_at_made(address, r);
+    let host = this.map_or_else(|| "staged=no resource".into(), |this| crate::texture::staged_levels(this as This));
     let _ = write!(text, "\n      ~levels host {host}");
+    // The host copy, and whether it is what the slot holds; read back at
+    // the present (`crate::capture::note_sampled`).
+    match this.and_then(|this| crate::resource::made_copy(this as This)) {
+        None => {
+            let _ = write!(text, "\n      ~levels copy none made, the slot holds {held:#x}");
+        }
+        Some(copy) => {
+            use windows::core::Interface;
+            // SAFETY: a live resource.
+            let d = unsafe { copy.texture.GetDesc() };
+            let raw = copy.texture.as_raw() as usize;
+            let holds = copy.holds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|h| h.0);
+            let _ = write!(
+                text,
+                "\n      ~levels copy {raw:#x} ({}; the slot holds {held:#x}) serial {} base L{} {}x{} f{} levels {} uploads {} holds from {holds:?} grown {} ahead {} state {:#x}",
+                if raw == held { "the slot's" } else { "NOT the slot's" },
+                copy.serial,
+                copy.base,
+                d.Width,
+                d.Height,
+                d.Format.0,
+                d.MipLevels,
+                copy.uploads.load(std::sync::atomic::Ordering::Relaxed),
+                copy.grown.load(std::sync::atomic::Ordering::Relaxed),
+                copy.ahead.load(std::sync::atomic::Ordering::Relaxed),
+                copy.state.load(std::sync::atomic::Ordering::Relaxed)
+            );
+            crate::capture::note_sampled(index, copy);
+        }
+    }
     text
 }
 
