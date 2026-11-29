@@ -3765,6 +3765,30 @@ impl State {
                 Self::slot_words(&mut text, heap, "M+1936", base + at + 1936, 512);
             }
         }
+        // The record the stage's own user data name: the shore ground's
+        // pixel programs (84fa3f0e) take their colour texture's slot from
+        // the word at byte u14 + 4 of the buffer at table byte u8 + 2752.
+        let user = |index: u32| {
+            t.host.user_data.iter().find(|u| u32::from(u.index) == index).map(|u| match u.root {
+                RootType::Other(kind) => self.host_word(false, kind, u.slot, u.dword, None),
+                _ => self.user_value(false, u.slot, u.root, u.dword),
+            })
+        };
+        if let (Some(table), Some(at)) = (user(8), user(14)) {
+            let (table, at) = (u64::from(table), u64::from(at));
+            let buffer = heap.handle(((table + 2752) / 32) as u32).and_then(crate::descriptor::view);
+            match buffer.as_ref().and_then(crate::descriptor::host::buffer_range) {
+                Some((base, len)) => {
+                    let _ = write!(text, "\n    ~user record u8={table:#x} u14={at:#x} of the buffer at {base:#x} bytes {len}");
+                    if at + 64 <= len {
+                        Self::slot_words(&mut text, heap, "U14", base + at, 64);
+                    }
+                }
+                None => {
+                    let _ = write!(text, "\n    ~user record u8={table:#x} u14={at:#x}: no buffer at that slot");
+                }
+            }
+        }
         if uses(0, GLOBAL)
             && let Some(slot) = t.used.iter().find(|u| u.root == RootType::Constants).map(|u| u.slot)
             && let Some(Root::Constants(words)) = self.roots_ref(false).get(usize::from(slot))
@@ -3829,8 +3853,9 @@ impl State {
             None => "no host heap".into(),
         };
         format!(
-            "\n    ~slot from={from}+{at:#x} slot={index} title=[{}] host=[{host}] queue=[{queue}]",
-            view_state(title.as_ref())
+            "\n    ~slot from={from}+{at:#x} slot={index} title=[{}] host=[{host}] queue=[{queue}]{}",
+            view_state(title.as_ref()),
+            levels_text(index, title.as_ref())
         )
     }
 
@@ -5358,6 +5383,79 @@ fn texture_state(this: This) -> String {
         crate::resource::title_fills(this),
         memory_state(at as u64, bytes)
     )
+}
+
+/// For a `~slot` line of a placed texture: level by level of its first
+/// array slice, the share of its title memory that is mapped and the share
+/// that is not zero, then the same of its staging buffer
+/// ([`crate::texture::staged_levels`]). Once a frame a slot (the ground's
+/// draws name the same textures dozens of times). Asks whether the levels
+/// a near surface samples are empty in the title's memory or only in the
+/// host copy (the shore's ground colour, black from near: runs O52-O64).
+#[cfg(feature = "diagnostics")]
+fn levels_text(index: u32, view: Option<&View>) -> String {
+    use std::fmt::Write;
+    static SEEN: std::sync::Mutex<(u64, Vec<u32>)> = std::sync::Mutex::new((0, Vec::new()));
+    let Some(View::Placed(false, r, d)) = view else {
+        return String::new();
+    };
+    if r[0] == 1 {
+        return String::new();
+    }
+    {
+        let frame = crate::queue::presented() + 1;
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.0 != frame {
+            *seen = (frame, Vec::new());
+        }
+        if seen.1.contains(&index) {
+            return " levels=(above)".into();
+        }
+        seen.1.push(index);
+    }
+    let address = u64::from(d[10]) | u64::from(d[11]) << 32;
+    // SAFETY: 56 bytes in the description's layout.
+    let desc = unsafe { r.as_ptr().cast::<crate::resource::ResourceDesc>().read_unaligned() };
+    let Some(t) = crate::resource::texture_layout(&desc).filter(|t| t.planes.len() == 1) else {
+        return " levels=(no layout)".into();
+    };
+    let layout = &t.planes[0].layout;
+    let mips = &layout.mips;
+    let tail = (layout.first_tail_mip as usize).min(mips.len());
+    let mut text = format!(
+        "\n      ~levels title at {address:#x} slice {:#x} tail from L{tail}:",
+        layout.slice_size
+    );
+    let mut read = Vec::new();
+    let mut range = |level: usize, from: u64, to: u64, text: &mut String| {
+        let len = to.saturating_sub(from) as usize;
+        if len == 0 {
+            return;
+        }
+        let at = (address + from) as *const u8;
+        let mapped = crate::texture::mapped_bytes(at, len);
+        read.clear();
+        read.resize(len, 0u8);
+        crate::host::copy_mapped(read.as_mut_ptr(), at, len, false);
+        let set = read.iter().filter(|&&b| b != 0).count();
+        let _ = write!(
+            text,
+            " L{level} mapped {:.0}% set {:.0}%",
+            100.0 * mapped as f64 / len as f64,
+            100.0 * set as f64 / len as f64
+        );
+    };
+    for (level, m) in mips.iter().enumerate().take(tail) {
+        let end = if level == 0 { layout.slice_size } else { mips[level - 1].offset };
+        range(level, m.offset, end, &mut text);
+    }
+    if tail < mips.len() {
+        range(tail, 0, layout.alignment.min(layout.slice_size), &mut text);
+    }
+    let host = crate::resource::texture_at_made(address, r)
+        .map_or_else(|| "staged=no resource".into(), |this| crate::texture::staged_levels(this as This));
+    let _ = write!(text, "\n      ~levels host {host}");
+    text
 }
 
 /// A view of the title's heap for the frame listing: a texture with its

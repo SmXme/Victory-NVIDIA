@@ -1894,6 +1894,44 @@ pub(crate) fn staged_state(resource: This) -> Option<(bool, bool)> {
     Some((staging.uploaded.load(Relaxed), staging.dirty.load(Relaxed)))
 }
 
+/// For the frame listing: what `resource`'s staging buffer (what its host
+/// copy was last uploaded from) holds, level by level of its first array
+/// slice: the share of bytes that are not zero. "staged=none": it has none.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn staged_levels(resource: This) -> String {
+    use std::fmt::Write;
+    use std::sync::atomic::Ordering::Relaxed;
+    let staging = {
+        let map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        map.as_ref().and_then(|m| m.get(&(resource as usize)).cloned())
+    };
+    let Some(staging) = staging else {
+        return "staged=none".into();
+    };
+    let mut text = format!(
+        "staged first={} level0={} detiled={:#x} uploaded={} dirty={}:",
+        staging.first,
+        staging.level0,
+        staging.detiled.load(Relaxed),
+        staging.uploaded.load(Relaxed),
+        staging.dirty.load(Relaxed)
+    );
+    for (i, (footprint, &rows)) in staging.footprints.iter().zip(&staging.rows).enumerate() {
+        let (mip, slice) = staging.part(i);
+        if slice != 0 {
+            continue;
+        }
+        let f = footprint.Footprint;
+        let len = (f.RowPitch as usize * rows as usize * f.Depth as usize)
+            .min(staging.bytes.saturating_sub(footprint.Offset) as usize);
+        // SAFETY: inside the staging buffer, mapped while `staging` lives.
+        let bytes = unsafe { std::slice::from_raw_parts(staging.data.add(footprint.Offset as usize), len) };
+        let set = bytes.iter().filter(|&&b| b != 0).count();
+        let _ = write!(text, " L{mip} {}x{} {:.0}%", f.Width, f.Height, 100.0 * set as f64 / len.max(1) as f64);
+    }
+    text
+}
+
 /// The first level a title texture's staging buffer holds; `u32::MAX`
 /// without one.
 fn staged_from(resource: This) -> u32 {
