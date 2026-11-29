@@ -1383,9 +1383,6 @@ impl State {
             let texture = crate::resource::host_resource(record.resource)?;
             self.depth = record.resource as usize;
             self.depth_state = depth_state(texture, record.depth_desc().as_ref());
-            if !views.is_empty() {
-                crate::fpsbox::note_depth(texture);
-            }
             if crate::resource::depth_and_unordered(record.resource) {
                 crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
             }
@@ -1403,6 +1400,12 @@ impl State {
             formats[8] = bound_format(Some(*texture), record.depth_desc().as_ref().map(|d| d.Format));
         }
         self.target_formats = formats;
+        if self.depth != 0
+            && !self.targets.is_empty()
+            && let Some(v) = self.viewports.first()
+        {
+            crate::fpsbox::note_drawn(v.Width, v.Height);
+        }
         let now = (keys, dsv.as_ref().map(|(texture, record)| (texture.as_raw() as usize, record.key())));
         static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *CACHE.get_or_init(|| std::env::var("VICTORY_BIND_CACHE").map_or(true, |v| v != "0"))
@@ -1435,6 +1438,12 @@ impl State {
         }
         self.viewports.clear();
         self.viewports.extend_from_slice(viewports);
+        if self.depth != 0
+            && !self.targets.is_empty()
+            && let Some(v) = viewports.first()
+        {
+            crate::fpsbox::note_drawn(v.Width, v.Height);
+        }
         crate::draw::viewports(list, viewports);
     }
 

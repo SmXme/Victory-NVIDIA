@@ -24,9 +24,12 @@
 //! thread; a card near 100 % holds it itself; neither busy is waiting (for
 //! memory to cross between the two, mostly). The load comes from
 //! `crate::stats`, the card's memory from the host. The size rendered at is
-//! that of the largest depth target drawn into with colour targets beside
-//! it in the last second (the scene's, not a shadow map's: those have no
-//! colour); the size shown is the back buffer's.
+//! the largest viewport drawn with a depth target and colour targets bound
+//! in the last second (the scene's, not a shadow map's: those have no
+//! colour). The viewport, not the target: a title that scales its
+//! resolution keeps targets of the largest size and draws into a part of
+//! them (the first count, of the targets, read 4K on a 4K output with a
+//! scale of 2/3). The size shown is the back buffer's.
 //!
 //! The text is drawn on the CPU with a font of its own (5 by 7 dots a
 //! glyph) into one of four buffers the card copies from, taken in turn: a
@@ -36,7 +39,7 @@
 //! alone, `VICTORY_FPS_COUNTER=0` leaves the frame as the title drew it.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -45,28 +48,21 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 /// second, by the presenter's meter); `u32::MAX` before the first.
 static TENTHS: AtomicU32 = AtomicU32::new(u32::MAX);
 
-/// The depth target last noted, so a target bound again is not looked at
-/// again; 0 after each text.
-static DEPTH_LAST: AtomicUsize = AtomicUsize::new(0);
+/// The largest viewport drawn with depth and colour since the last text,
+/// width << 16 | height.
+static DRAWN_MOST: AtomicU32 = AtomicU32::new(0);
 
-/// The largest depth target noted since the last text, width << 16 | height.
-static DEPTH_MOST: AtomicU32 = AtomicU32::new(0);
-
-/// Notes a depth target bound beside colour targets: the size the scene is
-/// rendered at.
-pub(crate) fn note_depth(texture: &ID3D12Resource) {
-    let raw = windows::core::Interface::as_raw(texture) as usize;
-    if mode() != Mode::All || DEPTH_LAST.swap(raw, Ordering::Relaxed) == raw {
+/// Notes a viewport drawn with a depth target and colour targets bound: the
+/// size the scene is rendered at.
+pub(crate) fn note_drawn(width: f32, height: f32) {
+    if mode() != Mode::All || !(1.0..65536.0).contains(&width) || !(1.0..65536.0).contains(&height) {
         return;
     }
-    // SAFETY: a live resource.
-    let d = unsafe { texture.GetDesc() };
-    if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Width > 0xFFFF || d.Height > 0xFFFF {
-        return;
-    }
-    let packed = (d.Width as u32) << 16 | d.Height;
+    let packed = (width.round() as u32) << 16 | height.round() as u32;
     let area = |p: u32| (p >> 16) * (p & 0xFFFF);
-    let _ = DEPTH_MOST.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |was| (area(packed) > area(was)).then_some(packed));
+    if area(packed) > area(DRAWN_MOST.load(Ordering::Relaxed)) {
+        let _ = DRAWN_MOST.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |was| (area(packed) > area(was)).then_some(packed));
+    }
 }
 
 /// What is drawn: nothing, the frame rate alone, or the whole box.
@@ -337,9 +333,8 @@ pub(crate) fn draw(host: &crate::host::Host, list: &ID3D12GraphicsCommandList, b
     if panel.shown != Some(key) {
         let text = if mode == Mode::All {
             let card = host.video_memory().map(|m| (m[0], m[1]));
-            // The largest depth target of the last second, or the last seen.
-            let most = DEPTH_MOST.swap(0, Ordering::Relaxed);
-            DEPTH_LAST.store(0, Ordering::Relaxed);
+            // The largest viewport of the last second, or the last seen.
+            let most = DRAWN_MOST.swap(0, Ordering::Relaxed);
             if most != 0 {
                 panel.rendered = Some((most >> 16, most & 0xFFFF));
             }
