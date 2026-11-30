@@ -1832,7 +1832,11 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             None => host_texture(&r.desc.from_level(base), r.host.state, clear),
         };
         let Some(texture) = texture else {
-            r.host.refused.store(true, Relaxed);
+            // (Not one that only waits for a place in a block,
+            // `crate::pool::waiting`: it is asked for again.)
+            if !crate::pool::waits() {
+                r.host.refused.store(true, Relaxed);
+            }
             return None;
         };
         let twin = twin_texture(&r.desc, &texture);
@@ -1938,12 +1942,121 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         // (`crate::shadow::card_room_kept`) and for the render targets a
         // world makes in its first frame ([`targets_room_kept`]) counts as
         // used.
-        Some([budget, used, ..]) => {
-            used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept()
-                < budget / 100 * room_percent()
-        }
+        Some([budget, used, ..]) => weighed(budget, used) < room_line(budget),
         None => filled < WITHOUT_BUDGET,
     }
+}
+
+/// What [`room`] and the sweep ([`let_go_idle`]) weigh against the line, in
+/// bytes of a budget of `budget` with `used` in use: the card's use less
+/// the free part of the texture blocks (new textures take that first), with
+/// what is kept for buffer copies and render targets.
+///
+/// And while the card has no room for a new block of textures
+/// ([`block_room`], `crate::pool::gate`) not less than [`blocks_full`]: the
+/// free part of the blocks is then all the room there is, whatever the
+/// card's use says. (Ported from fxceless 2eade68c, GPL-3.0-or-later.)
+#[cfg(windows)]
+fn weighed(budget: u64, used: u64) -> u64 {
+    let free = crate::pool::texture_room();
+    let by_use = used.saturating_sub(free) + crate::shadow::card_room_kept() + targets_room_kept();
+    if crate::pool::gate() && !block_room(Some([budget, used, 0, 0])) {
+        by_use.max(blocks_full(room_line(budget), free))
+    } else {
+        by_use
+    }
+}
+
+/// What is weighed against `line` while no block of textures can be made,
+/// with `free` bytes free in the blocks there are: under the line while
+/// more than a block's worth is free (the queue has room). The sweep
+/// (`crate::host::vram_keep`: from 88 % of the budget down to 85 %) then
+/// keeps a few hundredths of the budget free in the blocks, so the gate
+/// cannot dead-lock.
+#[cfg(any(windows, test))]
+fn blocks_full(line: u64, free: u64) -> u64 {
+    (line + POOL_BLOCK).saturating_sub(free)
+}
+
+/// A block of textures (`crate::pool`).
+#[cfg(any(windows, test))]
+const POOL_BLOCK: u64 = 64 << 20;
+
+/// Whether the card has room for one more block of textures
+/// (`crate::pool::gate`): its whole use (not less the free part of the
+/// blocks: a block made is the card's memory in use whatever lies in it),
+/// with the block, with what is kept for card copies of title buffers not
+/// made yet and with what is still to come of render targets
+/// ([`targets_to_come`]), stays within the queue's line ([`room_line`]).
+/// Always while the textures the title fills hold less than their floor
+/// ([`texture_floor_bytes`]), as [`room`]; and without the system's numbers.
+///
+/// A block never comes back as a whole while one texture lies in it: the
+/// card's use grew for good (runs O96, O103, O106: 20 GB to 22.6 GB against
+/// a budget of 22.5, then the device removed).
+#[cfg(windows)]
+pub(crate) fn block_room(memory: Option<[u64; 4]>) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some([budget, used, ..]) = memory else {
+        return true;
+    };
+    let filled = KINDS[1].load(Relaxed) + crate::tiles::given_total();
+    let room = filled < texture_floor_bytes(Some(budget))
+        || block_fits(used, crate::shadow::card_room_kept() + targets_to_come(), room_line(budget));
+    crate::pool::note_full(!room);
+    room
+}
+
+/// [`block_room`]'s sum: `used` bytes in use and `kept` to come, with one
+/// more block, within `line`.
+#[cfg(any(windows, test))]
+fn block_fits(used: u64, kept: u64, line: u64) -> bool {
+    used + kept + POOL_BLOCK <= line
+}
+
+/// Whether `len` more bytes of title memory by address go into the card's
+/// own memory: while the card's use with them, and with what is still to
+/// come of render targets ([`targets_to_come`]), stays under 97 hundredths
+/// of `budget`. (The rule was the 97 hundredths alone: with the texture
+/// blocks held under the queue's line the card has room again, and these
+/// would take it up to that mark, the render targets then growing past
+/// the budget with no room test.)
+#[cfg(windows)]
+pub(crate) fn by_address_room(budget: u64, used: u64, len: u64) -> bool {
+    by_address_fits(budget, used, len, targets_to_come())
+}
+
+#[cfg(any(windows, test))]
+fn by_address_fits(budget: u64, used: u64, len: u64, to_come: u64) -> bool {
+    used + len + to_come < budget / 100 * 97
+}
+
+/// The bytes of render targets and other host copies the host itself
+/// writes that are still to come: [`targets_most`] less what such copies
+/// hold now. Weighed for what never comes back (a block of textures, title
+/// memory by address).
+#[cfg(windows)]
+pub(crate) fn targets_to_come() -> u64 {
+    targets_most().saturating_sub(targets_now())
+}
+
+/// `VICTORY_CARD_ROOM_FOR_TARGETS_MB` in bytes (3,072 MB; 0: none).
+#[cfg(windows)]
+fn targets_most() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(3072 << 20, |mb| mb.min(8192) << 20)
+    })
+}
+
+/// Every host texture's bytes less those of the copies the title fills.
+#[cfg(windows)]
+fn targets_now() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed))
 }
 
 /// Whether `bytes` more stay within 95 % of the budget the system gives
@@ -1978,17 +2091,33 @@ pub(crate) fn within_budget(memory: Option<[u64; 4]>, bytes: u64) -> bool {
 /// loads and gets it back as the targets are made.
 #[cfg(windows)]
 pub(crate) fn targets_room_kept() -> u64 {
-    use std::sync::atomic::Ordering::Relaxed;
-    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let most = *MOST.get_or_init(|| {
-        std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map_or(3072 << 20, |mb| mb.min(8192) << 20)
-    });
-    // Every host texture's bytes less those of the copies the title fills.
-    let targets = HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
-    most.saturating_sub(targets)
+    targets_most().saturating_sub(targets_now())
+}
+
+/// For the log: the card's budget, its use, the free part of the texture
+/// blocks, what is kept for buffer copies and render targets, the line,
+/// what [`room`] weighs ([`weighed`]), what is still to come of render
+/// targets, and whether a new block may be made (1 or 0); in MB.
+#[cfg(windows)]
+pub(crate) fn room_terms(memory: Option<[u64; 4]>) -> Option<[u64; 9]> {
+    if std::env::var_os("VICTORY_TEXTURE_BUDGET_MB").is_some() {
+        return None;
+    }
+    let [budget, used, ..] = memory?;
+    let mut terms = [
+        budget,
+        used,
+        crate::pool::texture_room(),
+        crate::shadow::card_room_kept(),
+        targets_room_kept(),
+        room_line(budget),
+        weighed(budget, used),
+        targets_to_come(),
+        0,
+    ]
+    .map(|bytes| bytes >> 20);
+    terms[8] = u64::from(block_room(memory));
+    Some(terms)
 }
 
 /// [`room`] as it was at most a tenth of a second ago, for a question
@@ -2299,12 +2428,7 @@ pub(crate) fn let_go_idle() {
     let keep = *KEEP
         .get_or_init(|| !matches!(std::env::var("VICTORY_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
     let (idle_ms, most) = match memory {
-        Some([budget, used, ..]) if keep => {
-            let used = used.saturating_sub(crate::pool::texture_room())
-                + crate::shadow::card_room_kept()
-                + targets_room_kept();
-            crate::host::vram_keep(budget, used)
-        }
+        Some([budget, used, ..]) if keep => crate::host::vram_keep(budget, weighed(budget, used)),
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
     };
     // Time budget per sweep on `victory-submit` (`VICTORY_SWEEP_MS`, default 2 ms;
@@ -2782,6 +2906,12 @@ fn host_texture_as(
             format!("texture {}x{} f{} flags {:#x} (in a block)", d.width, d.height, d.format, d.flags)
         });
         return Some(t);
+    }
+    // No block has a place for it and the card has no room for a new one
+    // (`crate::pool::gate`), and it can wait: not made with memory of its
+    // own either, which would be the card's memory all the same.
+    if crate::pool::waits() {
+        return None;
     }
     let mut texture: Option<ID3D12Resource> = None;
     let made = if reserved {
@@ -5339,4 +5469,32 @@ void main(uint3 id : SV_DispatchThreadID) {
             assert_eq!(got[i][0].to_bits(), p, "texel {i}");
         }
     }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    /// A block of textures is made only while the card's whole use, with
+    /// the block and what is still to come, stays within the line; and
+    /// while none can be made the free part of the blocks is what the queue
+    /// and the sweep go by.
+    #[test]
+    fn a_block_of_textures_wants_room_for_itself_and_for_what_is_to_come() {
+        const MB: u64 = 1 << 20;
+        assert!(block_fits(8909 * MB, 0, 9286 * MB));
+        assert!(!block_fits(8909 * MB, 1141 * MB, 9286 * MB));
+        assert!(block_fits(1000 * MB, 100 * MB, 1164 * MB));
+        assert!(!block_fits(1000 * MB, 100 * MB, 1164 * MB - 1));
+        let line = 9520 * MB;
+        assert!(blocks_full(line, 65 * MB) < line);
+        assert!(blocks_full(line, 64 * MB) >= line);
+        assert!(blocks_full(line, 0) >= line);
+        let budget = 10288 * MB;
+        assert!(by_address_fits(budget, 9900 * MB, 64 * MB, 0));
+        assert!(!by_address_fits(budget, 9920 * MB, 64 * MB, 0));
+        assert!(by_address_fits(budget, 8700 * MB, 64 * MB, 1141 * MB));
+        assert!(!by_address_fits(budget, 8800 * MB, 64 * MB, 1141 * MB));
+    }
+
 }

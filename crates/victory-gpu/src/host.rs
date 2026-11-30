@@ -10198,6 +10198,37 @@ impl Meter {
                     crate::descriptor::host::KEPT_VIEWS.load(Ordering::Relaxed)
                 );
                 crate::tiles::status();
+                // What the queue's room test (`crate::resource::room`) weighs,
+                // and the gate on new texture blocks (`crate::pool::gate`).
+                if let Some([budget, used, blocks, buffers, targets, line, by_gate, to_come, block_room]) =
+                    crate::resource::room_terms(host().and_then(|h| h.video_memory()))
+                {
+                    let weighed = used.saturating_sub(blocks) + buffers + targets;
+                    let [n, free, q0, h0, q1, h1, q2, h2, q3, h3, given] = crate::pool::fill();
+                    let [made, not_made, past] = crate::pool::BLOCKS.each_ref().map(|b| b.load(Ordering::Relaxed));
+                    let no_place = crate::draw::HEAP_TEXTURES_NO_PLACE[0].load(Ordering::Relaxed);
+                    let no_place_now = crate::draw::HEAP_TEXTURES_NO_PLACE[1].swap(0, Ordering::Relaxed);
+                    tracing::info!(
+                        "texture blocks{}: budget {budget} MB, in use {used} MB, line {line} MB; the queue weighs {weighed} MB \
+                         ({blocks} MB free in blocks, {buffers} MB kept for buffer copies, {targets} MB for render targets), \
+                         {by_gate} MB with the gate: {}; {n} blocks ({} MB), {} MB of them free; by how full: {q0} under a \
+                         quarter ({} MB), {q1} up to a half ({} MB), {q2} up to three quarters ({} MB), {q3} fuller ({} MB); \
+                         a new block: {used} + 64 + {buffers} + {to_come} MB of targets to come = {} MB: {}; since the start \
+                         {made} blocks made, {not_made} not made for want of room, {past} made without room for textures \
+                         that could not wait, {given} given back; textures waiting for a place: {no_place_now} looks since \
+                         the last line, {no_place} since the start",
+                        if crate::pool::gate() { "" } else { " (VICTORY_POOL_GATE=0: a block is made whenever none has room)" },
+                        if by_gate < line { "room" } else { "no room, new textures wait" },
+                        n * 64,
+                        free >> 20,
+                        h0 >> 20,
+                        h1 >> 20,
+                        h2 >> 20,
+                        h3 >> 20,
+                        used + 64 + buffers + to_come,
+                        if block_room != 0 { "one may be made" } else { "none is made, textures take the free pieces" },
+                    );
+                }
                 {
                     let [queued, due, away, partly, oldest] =
                         [0, 1, 2, 3, 4].map(|i| crate::draw::HEAP_TEXTURES_QUEUE[i].load(Ordering::Relaxed));

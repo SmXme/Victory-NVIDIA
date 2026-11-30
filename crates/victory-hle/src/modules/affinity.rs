@@ -13,6 +13,15 @@
 //! title expects, but the thread is not narrowed. `VICTORY_AFFINITY=console`:
 //! passed to Windows as before. Only the title's imports reach these functions;
 //! the layer's own threads are never touched.
+//!
+//! `VICTORY_AFFINITY=fast` (ported from trustno1-coder/VIctory-NVIDIA
+//! `VICTORY_TITLE_AFFINITY=fast`, GPL-3.0-or-later): the title's masks are
+//! applied, its processor `i` taken as the host's `i`-th fastest: fast cores
+//! first (efficiency class), one logical processor per physical core before
+//! their hyperthread siblings, then by number. The title pins its busiest
+//! workers to 0-7, as on the console's eight alike cores; on an i7-14700K
+//! (P-cores 0-15, two threads each, E-cores 16-27) 0-7 are four P-cores,
+//! with `fast` they are the eight.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -46,6 +55,7 @@ pub struct ProcessorNumber {
 enum Mode {
     Free,
     Console,
+    Fast,
 }
 
 fn mode() -> Mode {
@@ -53,18 +63,125 @@ fn mode() -> Mode {
     match MODE.load(Relaxed) {
         1 => return Mode::Free,
         2 => return Mode::Console,
+        3 => return Mode::Fast,
         _ => {}
     }
     let m = match std::env::var("VICTORY_AFFINITY").ok().as_deref().map(str::trim) {
         Some("free") => Mode::Free,
+        Some("fast") => match fast_first() {
+            Some(order) => {
+                tracing::info!(order = ?order, "thread affinity: the title's processors mapped onto the host's fastest first (VICTORY_AFFINITY=fast)");
+                Mode::Fast
+            }
+            None => {
+                tracing::warn!("VICTORY_AFFINITY=fast: the host's processors could not be read, using console");
+                Mode::Console
+            }
+        },
         None | Some("") | Some("console") => Mode::Console,
         Some(other) => {
             tracing::warn!(value = other, "VICTORY_AFFINITY: unknown value, using console");
             Mode::Console
         }
     };
-    MODE.store(if m == Mode::Free { 1 } else { 2 }, Relaxed);
+    MODE.store(
+        match m {
+            Mode::Free => 1,
+            Mode::Console => 2,
+            Mode::Fast => 3,
+        },
+        Relaxed,
+    );
     m
+}
+
+/// The host's logical processors of group 0, fastest first (see the module
+/// note). `None` if they could not be read.
+fn fast_first() -> Option<&'static [u8]> {
+    static ORDER: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    ORDER
+        .get_or_init(|| {
+            use windows_sys::Win32::System::SystemInformation::{GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
+            use windows_sys::Win32::System::Threading::GetCurrentProcess;
+            let mut bytes = 0u32;
+            // SAFETY: a size query, then the call into a buffer of that size.
+            unsafe { GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut bytes, GetCurrentProcess(), 0) };
+            let mut buffer = vec![0u64; (bytes as usize).div_ceil(8).max(1)];
+            // SAFETY: as above; the buffer holds `bytes` bytes, aligned for the records.
+            let ok = unsafe {
+                GetSystemCpuSetInformation(buffer.as_mut_ptr().cast(), bytes, &mut bytes, GetCurrentProcess(), 0)
+            };
+            if ok == 0 {
+                return None;
+            }
+            let mut cpus = Vec::new();
+            let mut at = 0usize;
+            while at + size_of::<SYSTEM_CPU_SET_INFORMATION>() <= bytes as usize {
+                // SAFETY: a record inside the buffer; each says its own size.
+                let info = unsafe { &*(buffer.as_ptr().cast::<u8>().add(at).cast::<SYSTEM_CPU_SET_INFORMATION>()) };
+                if info.Size == 0 {
+                    break;
+                }
+                // SAFETY: the record's type is CpuSet (the only one there is).
+                let set = unsafe { &info.Anonymous.CpuSet };
+                if set.Group == 0 {
+                    cpus.push(Cpu { number: set.LogicalProcessorIndex, class: set.EfficiencyClass, core: set.CoreIndex });
+                }
+                at += info.Size as usize;
+            }
+            (!cpus.is_empty()).then(|| order_fast_first(&cpus))
+        })
+        .as_deref()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Cpu {
+    number: u8,
+    class: u8,
+    /// The physical core it belongs to (hyperthread siblings share it).
+    core: u8,
+}
+
+/// Fastest class first; within it one logical processor per physical core,
+/// then the siblings; then by number.
+fn order_fast_first(cpus: &[Cpu]) -> Vec<u8> {
+    let mut keyed: Vec<(u8, usize, u8)> = cpus
+        .iter()
+        .map(|c| {
+            let sibling = cpus.iter().filter(|o| o.core == c.core && o.number < c.number).count();
+            (c.class, sibling, c.number)
+        })
+        .collect();
+    keyed.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    keyed.into_iter().map(|k| k.2).collect()
+}
+
+/// The title's mask with its processor `i` taken as the `i`-th of `order`;
+/// bits past `order` stay as they are.
+fn remap_mask(mask: usize, order: &[u8]) -> usize {
+    let mut out = 0usize;
+    for i in 0..usize::BITS as usize {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let to = order.get(i).map_or(i, |&p| p as usize);
+        if to < usize::BITS as usize {
+            out |= 1 << to;
+        }
+    }
+    out
+}
+
+/// What the title asked for, for the host: in `fast` mode its processors
+/// remapped, as they are otherwise.
+fn for_host(mask: usize) -> usize {
+    match (mode(), fast_first()) {
+        (Mode::Fast, Some(order)) => match remap_mask(mask, order) {
+            0 => mask,
+            m => m,
+        },
+        _ => mask,
+    }
 }
 
 /// What the title asked for, per thread id, and what it has asked so far.
@@ -192,6 +309,15 @@ pub extern "system" fn SetThreadGroupAffinity(
     affinity: *const GroupAffinity,
     previous: *mut GroupAffinity,
 ) -> i32 {
+    if mode() == Mode::Fast && !affinity.is_null() {
+        // SAFETY: the title passes a valid GROUP_AFFINITY.
+        let mut asked = unsafe { *affinity };
+        if asked.group == 0 {
+            asked.mask = for_host(asked.mask);
+        }
+        // SAFETY: the title's handle and out pointer, our copy of its affinity.
+        return unsafe { host_set_group(thread, &asked, previous) };
+    }
     let id = thread_id(thread);
     let (Mode::Free, Some(id), false) = (mode(), id, affinity.is_null()) else {
         // SAFETY: the title's own arguments.
@@ -222,6 +348,10 @@ pub extern "system" fn GetThreadGroupAffinity(thread: *mut c_void, affinity: *mu
 }
 
 pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
+    if mode() == Mode::Fast {
+        // SAFETY: the title's handle, its mask remapped.
+        return unsafe { host_set_mask(thread, for_host(mask)) };
+    }
     let (Mode::Free, Some(id), true) = (mode(), thread_id(thread), mask != 0) else {
         // SAFETY: the title's own arguments.
         return unsafe { host_set_mask(thread, mask) };
@@ -239,6 +369,20 @@ pub extern "system" fn SetThreadIdealProcessorEx(
     ideal: *const ProcessorNumber,
     previous: *mut ProcessorNumber,
 ) -> i32 {
+    if mode() == Mode::Fast
+        && !ideal.is_null()
+        && let Some(order) = fast_first()
+    {
+        // SAFETY: the title passes a valid PROCESSOR_NUMBER.
+        let mut asked = unsafe { *ideal };
+        if asked.group == 0
+            && let Some(&to) = order.get(usize::from(asked.number))
+        {
+            asked.number = to;
+        }
+        // SAFETY: the title's handle and out pointer, our copy of its choice.
+        return unsafe { host_set_ideal(thread, &asked, previous) };
+    }
     let (Mode::Free, Some(id), false) = (mode(), thread_id(thread), ideal.is_null()) else {
         // SAFETY: the title's own arguments.
         return unsafe { host_set_ideal(thread, ideal, previous) };
@@ -311,6 +455,28 @@ mod tests {
             Some(ProcessorNumber { group: 0, number: 3, reserved: 0 })
         );
         assert!(b.summary().ends_with("; 2 ideal-processor calls ignored"), "{}", b.summary());
+    }
+
+    /// i7-14700K: P-cores 0-15 two threads each (core = number / 2), E-cores
+    /// 16-27. The title's 0-7 become one thread on each of the eight P-cores.
+    #[test]
+    fn the_titles_low_processors_are_one_per_fast_core() {
+        let cpus: Vec<Cpu> = (0..28u8)
+            .map(|n| if n < 16 { Cpu { number: n, class: 1, core: n / 2 } } else { Cpu { number: n, class: 0, core: n - 8 } })
+            .collect();
+        let order = order_fast_first(&cpus);
+        assert_eq!(&order[..16], &[0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15]);
+        assert_eq!(&order[16..], &(16..28u8).collect::<Vec<_>>()[..]);
+        assert_eq!(remap_mask(0xff, &order), 0x5555);
+        assert_eq!(remap_mask(0x1f00, &order), (1 << 1) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 9));
+        assert_eq!(remap_mask(0xfff_ffff, &order), 0xfff_ffff);
+        assert_eq!(remap_mask(1 << 40, &order), 1 << 40);
+        // All alike, no siblings: nothing moves.
+        let alike: Vec<Cpu> = (0..16u8).map(|n| Cpu { number: n, class: 0, core: n }).collect();
+        let order = order_fast_first(&alike);
+        for mask in [0x1, 0xff, 0x1f00, 0x2000, 0xffff] {
+            assert_eq!(remap_mask(mask, &order), mask);
+        }
     }
 
     #[test]
