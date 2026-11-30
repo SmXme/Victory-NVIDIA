@@ -306,7 +306,9 @@ frames after an upload at which a texture picked by index is looked at again (de
 - **trustno1 PR #72** (indirect list budget 2^27 → 2^30): not needed here, the log shows 0
   indirect records dropped for want of budget.
 - **Leaving out the heat-haze pass** (`731a39171b568298`, as trustno1 does): the banknote
-  and boat smears stay.
+  and boat smears stay. It is left out all the same since run O106 (`ligne-eau.txt`): with
+  it, a shimmer like heat haze blurred textures over the whole screen, which the console's
+  picture does not have.
 
 ## Optimizations (2026-11-28, branch `Optimizations`)
 
