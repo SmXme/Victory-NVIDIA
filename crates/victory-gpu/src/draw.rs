@@ -1581,6 +1581,13 @@ impl State {
         if kind == victory_shader::emit::USER_DISPATCH_THREADS_X {
             return 0;
         }
+        if kind == victory_shader::emit::USER_TITLE_VIEWS {
+            let host = match self.heaps[0] {
+                0 => None,
+                h => Some(crate::descriptor::heap(h as This)).filter(|h| !h.samplers()).and_then(|h| h.host()),
+            };
+            return title_views_word(host.map(|h| h.count()), victory_shader::emit::title_views_clamp());
+        }
         if kind == USER_ROOT_ADDRESS || kind == USER_ROOT_ADDRESS + 1 {
             return match self.roots_ref(compute).get(usize::from(slot)) {
                 Some(&Root::View(address)) if kind == USER_ROOT_ADDRESS => address as u32,
@@ -5063,6 +5070,28 @@ impl State {
 const THREAD_DIMENSIONS: u32 = 0x20;
 
 /// `VICTORY_THREAD_DIMENSIONS=0`: such counts are taken for groups, as before.
+/// The host's word for `victory_shader::emit::USER_TITLE_VIEWS` (trustno1
+/// #3686): the title slots the bound view heap has host slots for, past
+/// which a view the shader picks by an index it computes reads the null
+/// slot. Without a title heap of ours bound, or with
+/// without `VICTORY_TITLE_VIEWS_CLAMP=1` (`on` false), `u32::MAX`: every index as
+/// before, up to the null slot.
+fn title_views_word(title_slots: Option<u32>, on: bool) -> u32 {
+    match title_slots {
+        Some(slots) if on => slots,
+        _ => u32::MAX,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn picked_views_are_kept_to_the_bound_heaps_title_slots() {
+    assert_eq!(title_views_word(Some(279_103), true), 279_103);
+    assert_eq!(title_views_word(Some(279_103), false), u32::MAX);
+    assert_eq!(title_views_word(None, true), u32::MAX);
+    assert_eq!(title_views_word(Some(0), true), 0);
+}
+
 fn thread_dimensions() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_THREAD_DIMENSIONS").is_none_or(|v| v != "0"))

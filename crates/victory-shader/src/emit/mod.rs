@@ -127,9 +127,19 @@ pub use bitcode::census;
 pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_host_rdna};
 pub use rect::rect_list_gs;
+/// trustno1 #3686: a view a program picks from the resource heap by an index
+/// it computes, at or past the title's slots on the host
+/// ([`USER_TITLE_VIEWS`]), reads the null slot, not another draw's table (on
+/// with `VICTORY_TITLE_VIEWS_CLAMP=1`; off by default: the sky, lights and
+/// shadows came out posterised, runs O110-O111, so programs of the light pick
+/// views past the title's 279,103 host slots on purpose).
+pub fn title_views_clamp() -> bool {
+    lower::title_views_clamp_on()
+}
+
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDE_CONSTANT, SLOT_STRIDES_COUNT, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+    SLOT_STRIDE_CONSTANT, SLOT_STRIDES_COUNT, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_TITLE_VIEWS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
     constant_marks, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
 

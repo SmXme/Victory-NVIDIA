@@ -1843,8 +1843,21 @@ fn f16_nearest_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_F16_NEAREST").is_some_and(|v| v == "1"))
 }
 
+/// See [`super::title_views_clamp`] (`VICTORY_TITLE_VIEWS_CLAMP=1`; off by default: runs O110-O111
+/// had the sky, lights and shadows posterised with it, O112-O113 not).
+pub(super) fn title_views_clamp_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_TITLE_VIEWS_CLAMP.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TITLE_VIEWS_CLAMP").is_some_and(|v| v == "1"))
+}
+
 #[cfg(test)]
 thread_local! {
+    /// A test's choice for [`title_views_clamp_on`], for its thread only.
+    pub(super) static TEST_TITLE_VIEWS_CLAMP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// A test's choice for [`f16_nearest_on`], for its thread only.
     pub(super) static TEST_F16_NEAREST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
@@ -8849,7 +8862,8 @@ impl<'a> Lower<'a> {
             .scalar
             .get(&load)
             .ok_or("an untracked descriptor load")?;
-        match self.x.native.layout.get(a.param).map(|p| p.root) {
+        let root = self.x.native.layout.get(a.param).map(|p| p.root);
+        match root {
             Some(RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap) => {}
             _ => return Err("a descriptor outside the heaps"),
         }
@@ -8879,7 +8893,11 @@ impl<'a> Lower<'a> {
             .i32((offset as i32 as u32).wrapping_add(4 * u32::from(first)));
         at = self.s.m.bin(c, Bin::Add, at, k);
         let shift = self.s.m.i32(if sampler { 4 } else { 5 });
-        Ok(self.s.m.bin(c, Bin::LShr, at, shift))
+        let index = self.s.m.bin(c, Bin::LShr, at, shift);
+        if root == Some(RootType::ResourceHeap) && !sampler {
+            return Ok(self.title_view(index));
+        }
+        Ok(index)
     }
 
     /// The heap index of the descriptor at dword `first` of what the scalar
@@ -8889,7 +8907,8 @@ impl<'a> Lower<'a> {
             .scalar
             .get(&load)
             .ok_or("an untracked descriptor load")?;
-        match self.x.native.layout.get(a.param).map(|p| p.root) {
+        let root = self.x.native.layout.get(a.param).map(|p| p.root);
+        match root {
             Some(RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap) => {}
             _ => return Err("a descriptor outside the heaps"),
         }
@@ -8919,7 +8938,33 @@ impl<'a> Lower<'a> {
             addr = self.s.m.bin(c, Bin::Add, addr, so);
         }
         let shift = self.s.m.i32(if sampler { 4 } else { 5 });
-        Ok(self.s.m.bin(c, Bin::LShr, addr, shift))
+        let index = self.s.m.bin(c, Bin::LShr, addr, shift);
+        if root == Some(RootType::ResourceHeap) && !sampler {
+            return Ok(self.title_view(index));
+        }
+        Ok(index)
+    }
+
+    /// A view index the program picks from the resource heap, kept to the
+    /// title's slots on the host ([`super::shader::USER_TITLE_VIEWS`]): one
+    /// at or past them reads the null slot at the heap's end (trustno1
+    /// #3686). Tables (`RootType::Table`, whose byte offsets the host gives
+    /// at the bind) are not held to it, as the host makes some of them
+    /// afresh in its dynamic slots past the title's. Without a null slot (no
+    /// host limit), or without `VICTORY_TITLE_VIEWS_CLAMP=1`, the index is as
+    /// it was.
+    fn title_view(&mut self, index: V) -> V {
+        let null = super::shader::view_heap_limit();
+        if null == 0 || !title_views_clamp_on() {
+            return index;
+        }
+        let c = self.cur;
+        let title = self.host_word(RootType::Other(super::shader::USER_TITLE_VIEWS), 0, 0);
+        let inside = self.s.m.cmp(c, pred::IULT, index, title);
+        let null = self.s.m.i32(null);
+        let index = self.s.m.select(c, inside, index, null);
+        self.s.m.tag(index, Tag::Clamp);
+        index
     }
 
     fn valu(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {

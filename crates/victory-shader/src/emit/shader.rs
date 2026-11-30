@@ -113,6 +113,19 @@ pub const USER_ROOT_ADDRESS: u32 = 0x104;
 /// the group's width. Asked for by the structure builder's programs
 /// ([`crate::spill::is_spilled`]).
 pub const USER_DISPATCH_THREADS_X: u32 = 0x106;
+/// `RootType::Other` code of a user-data dword the host sets at every bind
+/// of a program that picks views from the resource heap by an index it
+/// computes: how many of the bound view heap's slots are the title's own on
+/// the host (`u32::MAX`: no bound). A picked index at or past it reads the
+/// null slot at the heap's end ([`set_view_heap_limit`]) instead of what the
+/// host keeps past the title's slots: the dynamic ones, tables made afresh
+/// for other draws. On an RTX 4090 the heap holds 1,000,000 views and the
+/// title asks for 1,245,184; with 720,896 dynamic slots 279,103 are the
+/// title's, and runs O108 and O109 saw it write slots up to 341,782: a pick
+/// there read another draw's table, a texture's view read as a buffer's
+/// among them (ported from trustno1-coder/VIctory-NVIDIA #3686 by way of
+/// IvyNotFound/floridanext dc29fb2, GPL-3.0-or-later).
+pub const USER_TITLE_VIEWS: u32 = 0x109;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {

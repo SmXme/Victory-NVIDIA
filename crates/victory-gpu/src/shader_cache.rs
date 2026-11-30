@@ -82,6 +82,7 @@ fn build() -> [u8; 32] {
             "VICTORY_SPLIT_LDS_COALESCE",
             "VICTORY_NV_FLOAT",
             "VICTORY_F16_NEAREST",
+            "VICTORY_TITLE_VIEWS_CLAMP",
             "VICTORY_HELPER_OWN",
             "VICTORY_FIRSTLANE_OWN",
             "VICTORY_FIRST_HALF",
