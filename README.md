@@ -397,8 +397,8 @@ These tools are in the diagnostics build only.
 - a black sun and black reflections;
 - once, a white face on the baby.
 
-It did bring back the overlay behind the CHAPTER 1 title. Some other program needs the
-`finite` rule for that one: still to find.
+It also drew a black, see-through overlay behind the CHAPTER 1 title. That is not the
+console's picture: without the overlay, as with the line now, is right.
 
 **Frame rate in run O91.** About 30 fps, the lock of `VICTORY_TARGET_FPS=30`. Frames take
 about 15 to 21 ms of preparing out of 33, so a higher lock is worth a try.
@@ -425,9 +425,6 @@ because the passes after the upscale run at the output size.
 **Water still needs work**
 
 - Solved: **black sand near the player** (2026-11-29, see above).
-- **The overlay behind the CHAPTER 1 title** is black and see-through. It is right with
-  `VICTORY_NAN_SCRUB=3`, so some program needs the `finite` rule. Which one is still to
-  find, by halves as for the sand.
 - **Reflections on the water and the sun's glints** are not right yet. Every ray misses
   (`VICTORY_BVH_MISS=1`), so the water's reflections come from the screen alone or from the
   stand-in.
