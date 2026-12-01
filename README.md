@@ -113,8 +113,13 @@ Series S profile; we do not use them.
   gain for the whole image, never below 1 nor above 2, so dark scenes get some of the
   title's light back without its smears; the bills lost their black pixels.
 - Rays: every ray misses (`VICTORY_BVH_MISS=1`: the title's ray-tracing structure builder
-  cannot run on NVIDIA). `ligne-eau.txt` sets `VICTORY_SKIP_PIPELINES=none`, so no pipeline
-  is left out.
+  cannot run on NVIDIA), and `ligne-proud.txt` leaves out the ~1,060 ray-traced programs
+  (`VICTORY_SKIP_PIPELINES`, from `scripts\rt_off_hashes.txt`). `ligne-eau.txt` adds the
+  heat-haze program to that list (`+=`, since `f36877d2`: before, it replaced the list, see
+  [Stability](#stability-2026-11-30-to-12-01-runs-o118-o125)).
+- **Everything the card writes comes back to the title** (`VICTORY_LAZY_COPYBACK=0`,
+  `VICTORY_LAND_SKIP=0`, run O119): with the two shortcuts on, the game froze at the
+  binoculars.
 
 From the repository folder, everything in **one** PowerShell window, in this order
 (`ligne-eau.txt` overrides some values of `ligne-proud.txt`):
@@ -131,8 +136,8 @@ target\release\victory.exe run "<game folder>\game_scarlett_master.exe" --execut
 - `ligne-proud.txt`: Proudnoob4's script values (the Series S switch and render scale 1/2
   aside), plus the light and texture values below; it also sets the cache folder,
   `%LOCALAPPDATA%\victory\cache-proud`.
-- `ligne-eau.txt`: `NV_FLOAT=0`, `BAKE_DELTA=0`, `SKIP_PIPELINES=none`, `SKIP_SYNC=0` (faces)
-  and the five water switches (see [Switches for the water](#switches-for-the-water)).
+- `ligne-eau.txt`: `NV_FLOAT=0`, `BAKE_DELTA=0`, the heat-haze program added to
+  `SKIP_PIPELINES`, `SKIP_SYNC=0` (faces) and the five water switches (see [Switches for the water](#switches-for-the-water)).
 - `victory shaders` (about a minute) after a new build or a change of shader switches. On a
   fresh cache, `shaders.log` must contain `WAVE64-PAIRS-ONLY translated with paired Wave64`
   five times (the five programs of `VICTORY_WAVE_PAIRS_ONLY`). Later, only programs whose key
@@ -234,12 +239,13 @@ bounds it by `MOST` times it; `LEFTOVER=0` drops the title's light there altoget
 
 | Variable | Proudnoob4 | 2026-11-27 | Now | Effect |
 |---|---|---|---|---|
-| `VICTORY_AMBIENT` | `0.75` | `0.05` | `0.8` | share of the stand-in's estimate (also scales its floor and caps) |
+| `VICTORY_AMBIENT` | `0.75` | `0.05` | `1.15` (0.8 until run O124) | share of the stand-in's estimate (also scales its floor and caps) |
 | `VICTORY_AMBIENT_LEFTOVER` | `0` | `1` | `0` | `0`: the title's indirect light dropped, the stand-in's estimate instead |
 | `VICTORY_AMBIENT_MOST` | `2` | `120` | `120` (no effect with `LEFTOVER=0`) | how many times the estimate the title's own light may keep |
 | `VICTORY_AMBIENT_MARCH` | `3` | `0` | `0` | no cap on the ray-marched in-scatter: the clouds get their volume back |
 | `VICTORY_AMBIENT_AIR` | `1.5` | `0` | `0` | no cap on the air's (froxel) in-scattering |
-| `VICTORY_AMBIENT_SHADE` | `1.1,0.6` | `0` | `1.1,0.6` | the stand-in's own occlusion: creases, chins, under glasses and caps darker (runs O31-O32: faces and characters get their relief back) |
+| `VICTORY_AMBIENT_SHADE` | `1.1,0.6` | `0` | `0.6,0.6` (1.1,0.6 until run O123) | the stand-in's own occlusion: creases, chins, under glasses and caps darker (runs O31-O32: faces and characters get their relief back) |
+| `VICTORY_AMBIENT_SPECULAR` | `0.8,0.1` | `0.8,0.1` | `0.65,0.1` (run O125) | the stand-in's share in the glossy light: a little less shine on light surfaces |
 | `VICTORY_AMBIENT_REFLECT` | `0.65` | `10` | `0.65` | glossy reflections history at most `REFLECT` x `AMBIENT` x the light around (0.5 in both lines) |
 | `VICTORY_AMBIENT_MATCH` | (new) | (new) | `2` | the stand-in raised, as one slow gain for the whole picture, towards the mean of the title's own light: never below 1 nor above 2 |
 
@@ -272,8 +278,17 @@ Runs of 2026-11-28 afternoon, at 30 fps:
 | O33 | `CS_HairTileClassify` (`bfad8c6743ac5977`) in the paired list (its cross-lane code exact, as trustno1 #1296 makes it with its folded form) | beards and hair right; but a car door, a plane, the dog's glasses and half a boat invisible for a while: 4,185 draws dropped for want of dynamic descriptor slots, in two bursts | **yes** (the hair) |
 | O34 | O33 + `VICTORY_DYNAMIC_SLOTS=655360` (was 524288) | nothing invisible, 0 draws dropped; 28.1 fps; light shadow spots back on the baby's and the principal's faces | **yes** |
 
-Kept as Proudnoob4 has them: `SETTLE=250,3`, `SPECULAR=0.8,0.1`, `SPECULAR_ALPHA=clamp`
-(eyes, glasses).
+Kept as Proudnoob4 has them: `SETTLE=250,3`, `SPECULAR_ALPHA=clamp` (eyes, glasses).
+
+Runs of 2026-11-30 and 12-01, with the ray-traced programs really left out (see
+[Stability](#stability-2026-11-30-to-12-01-runs-o118-o125)):
+
+| Run | Change | Result | Kept? |
+|---|---|---|---|
+| O122 | the ray-traced list applied again | no crash in the caravan; rooms no longer whitened | **yes** |
+| O123 | `LEFTOVER` unset, `MOST=4`, `SHADE=0.6,0.6` | worse: the title's stale probes come back (the green tarp brown-black, marks on Lucia's face, trails on the banknotes) | no: `LEFTOVER=0` stays |
+| O124 | `LEFTOVER=0`, `AMBIENT=1.0`, `SHADE=0.6,0.6` | the best so far; shadows still dark, highlights a little strong | yes |
+| O125 | `AMBIENT=1.15`, `SPECULAR=0.65,0.1` | a little more light in shadow, less shine on light surfaces; no crash, 19-21 fps | **yes, in the line** |
 
 ### Texture streaming: the values of trustno1 PR #168
 
@@ -411,6 +426,31 @@ largest viewport of the last second drawn with a depth target and three colour t
 more bound: the scene's G-buffer. Counting every pass with a depth target read 4K > 4K,
 because the passes after the upscale run at the output size.
 
+## Stability (2026-11-30 to 12-01, runs O118-O125)
+
+- **The ray-traced programs ran again for three days, unseen.** From `2c10723f` (11-27)
+  `ligne-eau.txt` set `VICTORY_SKIP_PIPELINES` to the heat-haze program alone, which threw
+  away the ~1,060 ray-traced programs of `ligne-proud.txt`. The software ray tracing ran in
+  runs O118-O121: a "device removed" crash in the caravan, rooms whitened, shadows crushed.
+  Fixed in `f36877d2` (`+=`). Since then, runs O122-O125 passed the caravan without a crash.
+- **The freeze at the binoculars** is gone since run O119, with `VICTORY_LAZY_COPYBACK=0`
+  and `VICTORY_LAND_SKIP=0`: the two shortcuts left what the card writes on the card, and the
+  title waited on it.
+- Ported for it:
+  - `b2473a1a`: `VICTORY_REMAP_SYNC=1` (off);
+  - `182c9f18`: a blocking fence wait no longer gives up after 250 ms;
+  - `60645559`: flights that may write pages land before a page-mapping copy;
+  - `db556c3e`: the removal report gives the runtime's class (hung, fault, page fault)
+    (fxceless #1214).
+- Also on the branch since 11-29: `VICTORY_NATIVE_OUTPUT` (the screen's shape, 3440x1440
+  on 21:9), `VICTORY_BORDERLESS=fit`, a VRAM gate on new texture blocks (fxceless
+  `2eade68c`), `VICTORY_AFFINITY=fast` (off), `VICTORY_TITLE_VIEWS_CLAMP=1` (off).
+
+**Hardware ray tracing, being tried.** A local branch `hwrt` carries trustno1's PR #3706
+(`VICTORY_HW_RT=1`): the title's `XboxBvhBuilder` calls become DXR 1.1 structures, and its
+traversal loops become `RayQuery` on the card's RT cores. It builds and its tests pass; it
+has not been run in game yet, and is not pushed.
+
 ## Other local changes
 
 - fxceless's corner FPS box (`crates/victory-gpu/src/fpsbox.rs`, `stats.rs`; here with a
@@ -437,7 +477,7 @@ because the passes after the upscale run at the output size.
 **Light, colours and textures**
 
 - **Shadows are too dark**, in the opening cutscenes and in play: in shadow and in dimly lit
-  places.
+  places. Better since run O125 (`AMBIENT=1.15`).
   - `MATCH=2` helped a little.
   - Raising it lights the cutscenes but flattens the characters, and turns some faces white
     (runs O29 to O31).
@@ -447,7 +487,11 @@ because the passes after the upscale run at the output size.
   - `VICTORY_SKIP_WC_BACK=1` is not the cause: it never left anything on the card in run
     O28.
 - **Pink, violet and fluorescent-green trees and textures** still show at times, mostly on
-  far trees and things still loading.
+  far trees and things still loading (run O125, from the seaplane: whole far islands of
+  flat fluorescent green while they load).
+- **Light spots on skins** and, now and then, a face texture wrong for a moment (run O125).
+- **Donnie did not board the plane** once (run O124): stuck, no crash and nothing in the
+  log; likely a game script. Not seen again in run O125.
 
 **Faces** (they change from one run to the next)
 
